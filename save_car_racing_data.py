@@ -18,17 +18,34 @@ ap.add_argument("--env-name",
                 default="CarRacing-v3",
                 help="Which environment to collect data from. Defaults to CarRacing-v3")
 
-args = ap.parse_args()
-env = gym.make(args.env_name, render_mode='rgb_array')
+args          = ap.parse_args()
+env           = gym.make(args.env_name, render_mode='rgb_array')
 
-obs_space = env.observation_space.shape # (96, 96, 3)
-action_space = env.action_space.shape   #  (3,)
+obs_space     = env.observation_space.shape # (96, 96, 3)
+action_space  = env.action_space.shape   #  (3,)
 
-n_examples = args.n_examples
-output_path = args.output_path
+n_examples    = args.n_examples
+output_path   = args.output_path
 
-obs_buffer = np.empty((n_examples, *obs_space), dtype=np.uint8)
+obs_buffer    = np.empty((n_examples, *obs_space), dtype=np.uint8)
 action_buffer = np.empty((n_examples, *action_space), dtype=np.float32)
+done_buffer   = np.empty((n_examples, 1), dtype=np.bool_)
+
+
+def sample_action():
+    """
+    Biases gas positive, minimizes random braking and smooths steering over time.
+    """
+    steering = np.random.uniform(-0.8, 0.8)
+
+    # 70% chance of high throttle, 30% coasting
+    gas      = np.random.uniform(0.3, 1.0) if np.random.rand() > 0.3  else 0.0
+
+    # Kepp brake off most of the time
+    brake    = np.random.uniform(0.0, 0.4) if np.random.rand() < 0.1 else 0.0
+
+    return np.array([steering, gas, brake], dtype=np.float32)
+
 
 collected = 0
 with tqdm(total=n_examples, desc="Collecting transitions", unit='step') as pbar:
