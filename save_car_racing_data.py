@@ -54,21 +54,30 @@ with tqdm(total=n_examples, desc="Collecting transitions", unit='step') as pbar:
         # Do not save the first 30 frames after reset. env does zoom-in actions which are not good for training
         obs, info = env.reset()
         done = False
-        for i in range(30):
+        consecutive_negative_reward = 0
+        for i in range(40):
             _, _, done, *_ = env.step(env.action_space.sample())
 
         # If we are done from the above loop, we wont go inside the below loop, which is what we want.
 
         while not done:
-            if collected >= n_examples:
+            if collected >= n_examples or consecutive_negative_reward > 100:
                 break
 
-            action = env.action_space.sample()
+            action = sample_action()
             obs, reward, done, trunc, info = env.step(action)
 
+            # breaking off or being stationery the tracks yields negative reward for each step
+            if args.env_name == "CarRacing-v3":
+                if float(reward) < 0:
+                    consecutive_negative_reward += 1
+                else:
+                    consecutive_negative_reward = 0
+
             # Save our observations and actions. We will ignore the first obs on each reset
-            obs_buffer[collected] = obs
+            obs_buffer[collected]    = obs
             action_buffer[collected] = action
+            done_buffer[collected]   = done
 
             collected += 1
             pbar.update(1)
@@ -80,7 +89,8 @@ print(f"[INFO]: Data collection completed. Saving {collected} examples")
 np.savez_compressed(
     output_path,
     obs=obs_buffer,
-    actions=action_buffer
+    actions=action_buffer,
+    dones=done_buffer
 )
 
 env.close()
