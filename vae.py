@@ -116,14 +116,112 @@ class Encoder(nn.Module):
         return mu, sigma
 
 
+class DeConvBlock(nn.Module):
+    def __init__(self,
+                 in_channels: int = 256,
+                 out_channels: int = 128,
+                 use_residual: bool = True,
+                 kernel_size: int = 3,
+                 padding: int = 1,
+                 n_repeats: int = 4):
+        super().__init__()
+
+        self.conv = ConvBlock(in_channels=in_channels,
+                              out_channels=out_channels,
+                              padding=padding,
+                              stride=1,
+                              n_repeats=n_repeats,
+                              use_residual=use_residual)
+        self.conv.conv_proj = nn.Conv2d(kernel_size=1,
+                                   in_channels=in_channels,
+                                   out_channels=out_channels,
+                                   stride=1) if use_residual else nn.Identity()
+
+    def forward(self, x):
+        x = F.interpolate(x, scale_factor=2)
+        x = self.conv(x)
+        return x
+
+class Decoder(nn.Module):
+    def __init__(self,
+                 use_residual: bool = True
+                 ):
+        super().__init__()
+
+        self.conv1 = DeConvBlock(in_channels=256,
+                                 out_channels=128,
+                                 padding=1,
+                                 n_repeats=5,
+                                 use_residual=True) # (B, 256, 2, 2) => (B, 128, 4, 4)
+        self.conv2 = DeConvBlock(in_channels=128,
+                                 out_channels=64,
+                                 n_repeats=5,
+                                 use_residual=True
+                                 ) # (128, 4, 4) => (64, 8, 8)
+        self.conv3 = DeConvBlock(in_channels=64,
+                                 out_channels=32,
+                                 n_repeats=6,
+                                 use_residual=True
+                                 ) # (64, 8, 8) => (32, 16, 16)
+        self.conv4 = DeConvBlock(in_channels=32,
+                                 out_channels=8,
+                                 n_repeats=6,
+                                 use_residual=True
+                                 ) # (32, 16, 16) => (8, 32, 32)
+        self.conv5 = DeConvBlock(in_channels=8,
+                                 out_channels=3,
+                                 n_repeats=6,
+                                 use_residual=use_residual) # (3, 64, 64)
+
+    def forward(self, x):
+        # x is (B, 2, 2, 256)
+        x = self.conv1(x)
+        x = self.conv2(x)
+        x = self.conv3(x)
+        x = self.conv4(x)
+        x = self.conv5(x)
+        x = F.sigmoid(x)
+        return x
+
+
+class AutoEncoder(nn.Module):
+    def __init__(self,
+                 use_residual: bool = True):
+        super().__init__()
+
+        self.encoder = Encoder(use_residual=use_residual)
+        self.decoder = Decoder(use_residual=use_residual)
+
+    def reparameterize(self,
+                       mu: torch.Tensor,
+                       sigma: torch.Tensor):
+        sigma = torch.exp(0.5 * sigma)
+        noise = torch.randn_like(sigma)
+        z = mu + sigma * noise
+        return z
+
+    def forward(self, x):
+        mu, sigma = self.encoder(x)
+        z         = self.reparameterize(mu, sigma)
+        x_hat     = self.decoder(z)
+        return x_hat, mu, sigma
+
 if __name__ == "__main__":
     enc =  Encoder(use_residual=True)
+    dec =  Decoder(use_residual=True)
+    aut = AutoEncoder(use_residual=True)
 
-    print(f"Number of parameters: {sum([p.numel() for p in enc.parameters()])}")
+    print(f"Number of parameters in Encoder: {sum([p.numel() for p in enc.parameters()])}")
+    print(f"Number of parameters in Decoder: {sum([p.numel() for p in dec.parameters()])}")
+    print(f"Number of parameters in AutoEncoder: {sum([p.numel() for p in aut.parameters()])}")
 
     x = torch.randn(32, 3, 64, 64)
     y = enc(x)
-    print(y[0].shape, y[1].shape)
+    z = dec(y[0])
+
+    x_hat, mu, sigma = aut(x)
+    print(y[0].shape, y[1].shape, z.shape)
+    print(x_hat.shape, mu.shape, sigma.shape)
 
 
 
