@@ -49,15 +49,21 @@ class ConvBlock(nn.Module):
 
         self.layers = nn.ModuleList(layers)
 
+        # if we are using residual, we will need to project the first layers output from H to H/2
+        self.conv_proj = nn.Conv2d(kernel_size=1,
+                                   in_channels=in_channels,
+                                   out_channels=out_channels,
+                                   stride=2) if use_residual else nn.Identity()
+
     def _init_weights(self, m):
         pass
 
     def forward(self, x):
+        identity = self.conv_proj(x)
         for layer in self.layers:
-            if self.use_residual:
-                x = x + layer(x)
-            else:
-                x = layer(x)
+            x = layer(x)
+
+        x = identity + x
 
         return x
 
@@ -115,7 +121,7 @@ class Encoder(nn.Module):
 
 
 if __name__ == "__main__":
-    enc =  Encoder()
+    enc =  Encoder(use_residual=True)
 
     print(f"Number of parameters: {sum([p.numel() for p in enc.parameters()])}")
 
