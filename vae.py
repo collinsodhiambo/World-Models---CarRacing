@@ -94,19 +94,15 @@ class Encoder(nn.Module):
                                 out_channels=256,
                                 use_residual=use_residual) # => (4, 4, 256)
 
-        self.mu     = nn.Sequential(nn.Conv2d(kernel_size=3,
-                                              stride=1,
-                                              in_channels=256,
-                                              out_channels=256,
-                                              ), # ( 4 - 3 + 1) => 2x2x256
-                                    nn.BatchNorm2d(256)
-                                    )
-        self.sigma  = nn.Sequential(nn.Conv2d(kernel_size=3,
-                                              stride=1,
-                                              in_channels=256,
-                                              out_channels=256), # 2x2x256
-                                    nn.BatchNorm2d(256)
-                                    )
+        self.mu     = nn.Conv2d(kernel_size=3,
+                                stride=1,
+                                in_channels=256,
+                                out_channels=256,
+                                ) # ( 4 - 3 + 1) => 2x2x256
+        self.sigma  = nn.Conv2d(kernel_size=3,
+                                stride=1,
+                                in_channels=256,
+                                out_channels=256) # 2x2x256
 
     def forward(self, x):
         x     = self.conv1(x)
