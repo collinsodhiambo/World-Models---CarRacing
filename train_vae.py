@@ -189,9 +189,15 @@ for epoch in range(EPOCHS):
         kl_epoch_loss    += 1.0 / len(data_loader) * kl_loss
         recon_epoch_loss += 1.0 / len(data_loader) * recon_loss
 
+        if i % 20 == 0:
+            log_vae_visualizations(model,
+                               x,
+                               i,
+                               save_dir="samples",
+                               device=device)
+
         print(f"Total Loss: {total_loss:.4f} KL Loss: {kl_loss:.4f} Reconstruction Loss: {recon_loss:.4f}",
               flush=True, sep="")
-        save_model(model, optimizer)
 
     print(f"Epoch: {epoch}\nTotal Loss: {total_epoch_loss:.4f} Total KL Loss: {kl_epoch_loss:.4f} Total Reconstruction loss: {recon_epoch_loss:.4f}")
     if total_epoch_loss < BEST_LOSS:
