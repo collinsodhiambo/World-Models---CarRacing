@@ -1,6 +1,7 @@
 import os
 import torch
 import numpy as np
+from torchvision.utils import make_grid, save_image
 from tqdm import tqdm
 from typing import Tuple
 from vae import AutoEncoder
@@ -13,7 +14,7 @@ from torchvision.transforms import v2 as Compose
 loss_fn = L1Loss(reduction="mean")
 device = "cpu"
 BATCH_SIZE = 64
-EPOCHS = 5
+EPOCHS = 1
 if torch.cuda.is_available():
     device = "cuda"
 
