@@ -46,6 +46,56 @@ def load_model(model,
 
     return model, optimizer
 
+@torch.no_grad()
+def log_vae_visualizations(model: AutoEncoder,
+                           val_batch: torch.Tensor,
+                           epoch_step: int,
+                           save_dir: str = "samples",
+                           device: str | torch.device
+                           ) -> None:
+    """
+    Saves a comparison of original vs reconstructed images and novel generated samples.
+    """
+    model.eval()
+    os.makedirs(save_dir, exist_ok=True)
+
+    # Ground Truth vs Reconstruction
+    # Take up to the first 8 images from the batch
+    x = val_batch[:8].to(device)
+    x_hat, mu, _ = model(x)
+
+    # Interleave original and reconstructed images side-by-side
+    #[orig_1, recon_1, orig_2, recon_2, ...]
+    comparison = torch.empty((x.size(0) * 2, x.size(1), x.size(2), x.size(3)),
+                             dtype=x.dtype,
+                             device=device
+                             )
+    comparison[0::2] = x
+    comparison[1::2] = x_hat
+
+    # 2 rows of pairs
+    recon_grid = make_grid(comparison,
+                           nrow=4,
+                           padding=2)
+    save_image(recon_grid,
+               os.path.join(save_dir,
+                            f"Step_{epoch_step:03d}_reconstruction.png"),
+               )
+
+    # Random Generative Sampling from Prior N(0, 1)
+    z_random = torch.randn_like(mu, device=device)
+    samples  = model.decoder(z_random)
+
+    gen_grid = make_grid(samples,
+                         nrow=4,
+                         padding=2
+                         )
+    save_image(gen_grid,
+               os.path.join(save_dir,
+                            f"step_{epoch_step:03d}_generated.png")
+               )
+    model.train()
+
 
 class CarRacingDataset(Dataset):
     def __init__(self,
