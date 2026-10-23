@@ -195,9 +195,9 @@ class AutoEncoder(nn.Module):
     def reparameterize(self,
                        mu: torch.Tensor,
                        sigma: torch.Tensor):
-        sigma = torch.exp(0.5 * sigma)
-        noise = torch.randn_like(sigma)
-        z = mu + sigma * noise
+        std = torch.exp(0.5 * sigma)
+        noise = torch.randn_like(std)
+        z = mu + std * noise
         return z
 
     def forward(self, x):
@@ -205,6 +205,8 @@ class AutoEncoder(nn.Module):
         z         = self.reparameterize(mu, sigma)
         x_hat     = self.decoder(z)
         return x_hat, mu, sigma
+
+
 
 if __name__ == "__main__":
     enc =  Encoder(use_residual=True)
