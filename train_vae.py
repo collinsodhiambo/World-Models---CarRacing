@@ -165,43 +165,35 @@ data_loader = DataLoader(
 
 print("Starting training run...")
 BEST_LOSS = float("inf")
-for epoch in range(EPOCHS):
-    total_epoch_loss = 0.0
-    kl_epoch_loss    = 0.0
-    recon_epoch_loss = 0.0
-    i = 0
+i = 0
 
-    for x in tqdm(data_loader):
-        i += 1
-        if i >= 200: # (200 * 64 = 12800)
-            break
-        optimizer.zero_grad()
-        x_hat, mu, sigma = model(x)
-        total_loss, recon_loss, kl_loss = compute_vae_loss_fn(x=x,
-                                                              x_recon=x_hat,
-                                                              mu=mu,
-                                                              logvar=sigma
-                                                              )
-        total_loss.backward()
-        optimizer.step()
+for x in tqdm(data_loader):
+    i += 1
+    if i >= 200: # (200 * 64 = 12800)
+        break
+    optimizer.zero_grad()
+    x_hat, mu, sigma = model(x)
+    total_loss, recon_loss, kl_loss = compute_vae_loss_fn(x=x,
+                                                          x_recon=x_hat,
+                                                          mu=mu,
+                                                          logvar=sigma
+                                                          )
+    total_loss.backward()
+    optimizer.step()
 
-        total_epoch_loss += 1.0 / len(data_loader) * total_loss
-        kl_epoch_loss    += 1.0 / len(data_loader) * kl_loss
-        recon_epoch_loss += 1.0 / len(data_loader) * recon_loss
 
-        if i % 20 == 0:
-            log_vae_visualizations(model,
-                               x,
-                               i,
-                               save_dir="samples",
-                               device=device)
+    if i % 20 == 0:
+        log_vae_visualizations(model,
+                           x,
+                           i,
+                           save_dir="samples",
+                           device=device)
+        if total_loss < BEST_LOSS:
+            print(f"New best loss: {BEST_LOSS} -> {total_loss:.4f}")
+            BEST_LOSS = total_loss
+            save_model(model, optimizer)
 
-        print(f"Total Loss: {total_loss:.4f} KL Loss: {kl_loss:.4f} Reconstruction Loss: {recon_loss:.4f}",
-              flush=True, sep="")
+    print(f"Total Loss: {total_loss:.4f} KL Loss: {kl_loss:.4f} Reconstruction Loss: {recon_loss:.4f}",
+          flush=True, sep="")
 
-    print(f"Epoch: {epoch}\nTotal Loss: {total_epoch_loss:.4f} Total KL Loss: {kl_epoch_loss:.4f} Total Reconstruction loss: {recon_epoch_loss:.4f}")
-    if total_epoch_loss < BEST_LOSS:
-        print(f"New best loss: {BEST_LOSS} -> {total_epoch_loss:.4f}")
-        BEST_LOSS = total_epoch_loss
-        save_model(model, optimizer)
 
