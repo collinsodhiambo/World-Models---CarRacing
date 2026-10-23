@@ -51,7 +51,7 @@ def log_vae_visualizations(model: AutoEncoder,
                            val_batch: torch.Tensor,
                            epoch_step: int,
                            save_dir: str = "samples",
-                           device: str | torch.device
+                           device: str | torch.device = "cpu"
                            ) -> None:
     """
     Saves a comparison of original vs reconstructed images and novel generated samples.
@@ -169,7 +169,7 @@ i = 0
 
 for x in tqdm(data_loader):
     i += 1
-    if i >= 200: # (200 * 64 = 12800)
+    if i >= 500: # (500 * 64 = 32000)
         break
     optimizer.zero_grad()
     x_hat, mu, sigma = model(x)
