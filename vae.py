@@ -7,7 +7,8 @@ class Conv(nn.Module):
                  in_channels: int = 3,
                  out_channels: int = 32,
                  stride: int = 1,
-                 padding: int = 1):
+                 padding: int = 1,
+                 use_residual: bool = True):
         super().__init__()
         
         self.bn = nn.BatchNorm2d(out_channels)
@@ -19,10 +20,39 @@ class Conv(nn.Module):
             padding=padding
         )
 
+        # if we are using residual, we will need to project the first layers output from H to H/2
+        self.conv_proj = None
+        if use_residual and (stride != 1 and in_channels != out_channels):
+            self.conv_proj = nn.Conv2d(kernel_size=1,
+                                   in_channels=in_channels,
+                                   out_channels=out_channels,
+                                   stride=stride
+                                       )
+        self.apply(self._init_weights)
+
+    def _init_weights(self, m):
+        if isinstance(m, nn.Conv2d):
+            nn.init.kaiming_normal_(m.weight,
+                                    a=0.2,
+                                    nonlinearity="leaky_relu"
+                                    )
+            if m.bias is not None:
+                nn.init.zeros_(m.bias)
+
+        elif isinstance(m, nn.BatchNorm2d):
+            nn.init.ones_(m.weight)
+            nn.init.zeros_(m.bias)
+
+
     def forward(self, x):
+        identity = x
         x = self.conv(x)
         x = self.bn(x)
-        x = F.relu(x)
+        x = F.leaky_relu(x)
+
+        if self.conv_proj is not None:
+            identity = self.conv_proj(identity) if self.conv_proj is not None else identity
+            x = identity + x
         return x
 
 class ConvBlock(nn.Module):
