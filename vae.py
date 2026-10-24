@@ -69,37 +69,28 @@ class ConvBlock(nn.Module):
         layers = [Conv(in_channels=in_channels,
                        out_channels=out_channels,
                        padding=padding,
-                       stride=stride
+                       stride=stride,
+                       use_residual=use_residual
                        )]
         for i in range(1, n_repeats): # e.g., next 3 layers
             layers.append(Conv(in_channels=out_channels,
                                out_channels=out_channels,
                                stride=1,
-                               padding=padding))
+                               padding=padding,
+                               use_residual=use_residual))
 
         self.layers = nn.ModuleList(layers)
 
-        # if we are using residual, we will need to project the first layers output from H to H/2
-        self.conv_proj = nn.Conv2d(kernel_size=1,
-                                   in_channels=in_channels,
-                                   out_channels=out_channels,
-                                   stride=2) if use_residual else nn.Identity()
-
-    def _init_weights(self, m):
-        pass
 
     def forward(self, x):
-        identity = self.conv_proj(x)
         for layer in self.layers:
             x = layer(x)
-
-        x = identity + x
 
         return x
 
 class Encoder(nn.Module):
     def __init__(self,
-                 use_residual: bool = False):
+                 use_residual: bool = True):
         super().__init__()
 
         # ((H - k) + 2P) / S + 1 = 61 / 2
@@ -124,15 +115,14 @@ class Encoder(nn.Module):
                                 out_channels=256,
                                 use_residual=use_residual) # => (4, 4, 256)
 
-        self.mu     = nn.Conv2d(kernel_size=3,
-                                stride=1,
-                                in_channels=256,
-                                out_channels=256,
-                                ) # ( 4 - 3 + 1) => 2x2x256
-        self.sigma  = nn.Conv2d(kernel_size=3,
-                                stride=1,
-                                in_channels=256,
-                                out_channels=256) # 2x2x256
+        self.mu     = nn.Linear(4 * 4 * 256, 32)
+        self.logvar  = nn.Linear(4 * 4 * 256, 32)
+
+        nn.init.xavier_uniform_(self.mu.weight)
+        nn.init.zeros_(self.mu.bias)
+        nn.init.xavier_uniform_(self.logvar.weight)
+        nn.init.zeros_(self.logvar.bias)
+
 
     def forward(self, x):
         x     = self.conv1(x)
@@ -140,10 +130,11 @@ class Encoder(nn.Module):
         x     = self.conv3(x)
         x     = self.conv4(x)
 
+        x = x.view(x.size(0), -1) # (B, C, H, W) => (B, 4096)
         mu    = self.mu(x)
-        sigma = self.sigma(x)
+        logvar = self.logvar(x)
 
-        return mu, sigma
+        return mu, logvar
 
 
 class DeConvBlock(nn.Module):
@@ -151,25 +142,29 @@ class DeConvBlock(nn.Module):
                  in_channels: int = 256,
                  out_channels: int = 128,
                  use_residual: bool = True,
-                 kernel_size: int = 3,
-                 padding: int = 1,
                  n_repeats: int = 4):
         super().__init__()
 
-        self.conv = ConvBlock(in_channels=in_channels,
-                              out_channels=out_channels,
-                              padding=padding,
-                              stride=1,
-                              n_repeats=n_repeats,
-                              use_residual=use_residual)
-        self.conv.conv_proj = nn.Conv2d(kernel_size=1,
-                                   in_channels=in_channels,
-                                   out_channels=out_channels,
-                                   stride=1) if use_residual else nn.Identity()
+        self.use_residual = use_residual
+        layers = []
+        for i in range(0, n_repeats - 1): # e.g., next 3 layers
+            layers.append(Conv(in_channels=in_channels,
+                               out_channels=in_channels,
+                               stride=1,
+                               padding=1))
+
+        layers.append(Conv(in_channels=in_channels,
+                           out_channels=out_channels,
+                           stride=1,
+                           padding=1))
+
+        self.layers = nn.ModuleList(layers)
 
     def forward(self, x):
         x = F.interpolate(x, scale_factor=2)
-        x = self.conv(x)
+        for layer in self.layers:
+            x = layer(x)
+
         return x
 
 class Decoder(nn.Module):
@@ -178,39 +173,44 @@ class Decoder(nn.Module):
                  ):
         super().__init__()
 
+        self.layer1= nn.Linear(32, 4096)
         self.conv1 = DeConvBlock(in_channels=256,
                                  out_channels=128,
-                                 padding=1,
-                                 n_repeats=5,
-                                 use_residual=True) # (B, 256, 2, 2) => (B, 128, 4, 4)
+                                 n_repeats=4,
+                                 use_residual=use_residual) # (B, 256, 4, 4) => (B, 128, 8, 8)
         self.conv2 = DeConvBlock(in_channels=128,
                                  out_channels=64,
-                                 n_repeats=5,
-                                 use_residual=True
-                                 ) # (128, 4, 4) => (64, 8, 8)
+                                 n_repeats=4,
+                                 use_residual=use_residual
+                                 ) # (128, 8, 8) => (64, 16, 16)
         self.conv3 = DeConvBlock(in_channels=64,
                                  out_channels=32,
-                                 n_repeats=6,
-                                 use_residual=True
-                                 ) # (64, 8, 8) => (32, 16, 16)
+                                 n_repeats=4,
+                                 use_residual=use_residual
+                                 ) # (64, 16, 16) => (32, 32, 32), 
         self.conv4 = DeConvBlock(in_channels=32,
                                  out_channels=8,
-                                 n_repeats=6,
-                                 use_residual=True
-                                 ) # (32, 16, 16) => (8, 32, 32)
-        self.conv5 = DeConvBlock(in_channels=8,
-                                 out_channels=3,
-                                 n_repeats=6,
-                                 use_residual=use_residual) # (3, 64, 64)
+                                 n_repeats=4,
+                                 use_residual=use_residual
+                                 ) # (32, 32, 32) => (8, 64, 64)
+        self.conv5 = nn.Conv2d(kernel_size=3,
+                               in_channels=8,
+                               out_channels=3,
+                               stride=1,
+                               padding=1)
+
+        nn.init.xavier_uniform_(self.conv5.weight)
+        nn.init.zeros_(self.conv5.bias)
+
 
     def forward(self, x):
-        # x is (B, 2, 2, 256)
+        x = self.layer1(x).view(-1, 256, 4, 4)
+        # x is (B, 4, 4, 256)
         x = self.conv1(x)
         x = self.conv2(x)
         x = self.conv3(x)
         x = self.conv4(x)
-        x = self.conv5(x)
-        x = F.sigmoid(x)
+        x = F.sigmoid(self.conv5(x))
         return x
 
 
@@ -224,17 +224,17 @@ class AutoEncoder(nn.Module):
 
     def reparameterize(self,
                        mu: torch.Tensor,
-                       sigma: torch.Tensor):
-        std = torch.exp(0.5 * sigma)
+                       logvar: torch.Tensor):
+        std = torch.exp(0.5 * logvar)
         noise = torch.randn_like(std)
         z = mu + std * noise
         return z
 
     def forward(self, x):
-        mu, sigma = self.encoder(x)
-        z         = self.reparameterize(mu, sigma)
+        mu, logvar = self.encoder(x)
+        z         = self.reparameterize(mu, logvar)
         x_hat     = self.decoder(z)
-        return x_hat, mu, sigma
+        return x_hat, mu, logvar
 
 
 
