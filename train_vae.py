@@ -1,26 +1,26 @@
 import os
 import torch
 import numpy as np
-from torchvision.utils import make_grid, save_image
 from tqdm import tqdm
 from typing import Tuple
 from vae import AutoEncoder
-from torch.nn import L1Loss
 from torch.optim import Adam
 from torch.nn import functional as F
 from torch.utils.data import Dataset, DataLoader
 from torchvision.transforms import v2 as Compose
+from torchvision.utils import make_grid, save_image
 
-loss_fn = L1Loss(reduction="mean")
 device = "cpu"
 BATCH_SIZE = 64
 EPOCHS = 1
 if torch.cuda.is_available():
     device = "cuda"
 
+resume_training:bool = False
 model = AutoEncoder(use_residual=True)
+#model = torch.compile(model)
 model.to(device)
-optimizer = Adam(lr=1e-4,
+optimizer = Adam(lr=3e-4,
                  params=model.parameters(),
                  weight_decay=1e-5
                  )
@@ -34,7 +34,7 @@ def save_model(autoencoder: AutoEncoder,
         "optimizer_state_dict": optimizer.state_dict()
     }
 
-    torch.save(data, "model_state_dict.pth")
+    torch.save(data, "model_state_dict.pt")
 
 def load_model(model,
                optimizer,
@@ -61,12 +61,13 @@ def log_vae_visualizations(model: AutoEncoder,
 
     # Ground Truth vs Reconstruction
     # Take up to the first 8 images from the batch
-    x = val_batch[:8].to(device)
+    x = val_batch.to(device)
+    B, C, H, W = x.shape
     x_hat, mu, _ = model(x)
 
     # Interleave original and reconstructed images side-by-side
     #[orig_1, recon_1, orig_2, recon_2, ...]
-    comparison = torch.empty((x.size(0) * 2, x.size(1), x.size(2), x.size(3)),
+    comparison = torch.empty((x.size(0) * 2, C, H, W),
                              dtype=x.dtype,
                              device=device
                              )
@@ -75,11 +76,11 @@ def log_vae_visualizations(model: AutoEncoder,
 
     # 2 rows of pairs
     recon_grid = make_grid(comparison,
-                           nrow=4,
+                           nrow=8,
                            padding=2)
     save_image(recon_grid,
                os.path.join(save_dir,
-                            f"Step_{epoch_step:03d}_reconstruction.png"),
+                            f"step_{epoch_step:03d}_reconstruction.png"),
                )
 
     # Random Generative Sampling from Prior N(0, 1)
@@ -87,7 +88,7 @@ def log_vae_visualizations(model: AutoEncoder,
     samples  = model.decoder(z_random)
 
     gen_grid = make_grid(samples,
-                         nrow=4,
+                         nrow=8,
                          padding=2
                          )
     save_image(gen_grid,
@@ -111,7 +112,8 @@ class CarRacingDataset(Dataset):
         #self.actions      = data['actions']
 
         self.transforms = transforms = Compose.Compose([
-                                        Compose.ToDtype(torch.float32, scale=True),
+                                        Compose.ToDtype(torch.float32),
+            Compose.Lambda(lambda x: x / 255.0 ),
                                         Compose.Resize((64, 64))
                                         ])
 
