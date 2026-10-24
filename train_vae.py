@@ -169,16 +169,25 @@ print("Starting training run...")
 BEST_LOSS = float("inf")
 i = 0
 
+# grab a fixed batch of data for validation before training starts
+val_batch = next(iter(data_loader))
+if resume_training:
+    model, optimizer = load_model(model,
+                                       optimizer,
+                                       "model_state_dict.pt"
+                                   )
+
+kl_weight = 1e-3
 for x in tqdm(data_loader):
-    i += 1
-    if i >= 500: # (500 * 64 = 32000)
-        break
+    #if i > 100:
+    #    kl_weight = min(1e-3, i / 500 * 1e-3)
     optimizer.zero_grad()
     x_hat, mu, sigma = model(x)
     total_loss, recon_loss, kl_loss = compute_vae_loss_fn(x=x,
                                                           x_recon=x_hat,
                                                           mu=mu,
-                                                          logvar=sigma
+                                                          logvar=sigma,
+                                                          kl_weight=kl_weight
                                                           )
     total_loss.backward()
     optimizer.step()
@@ -186,7 +195,7 @@ for x in tqdm(data_loader):
 
     if i % 20 == 0:
         log_vae_visualizations(model,
-                           x,
+                           val_batch,
                            i,
                            save_dir="samples",
                            device=device)
@@ -195,7 +204,8 @@ for x in tqdm(data_loader):
             BEST_LOSS = total_loss
             save_model(model, optimizer)
 
-    print(f"Total Loss: {total_loss:.4f} KL Loss: {kl_loss:.4f} Reconstruction Loss: {recon_loss:.4f}",
+    print(f"Total Loss: {total_loss:.4f} KL Loss: {kl_loss:.4f} Reconstruction Loss: {recon_loss:.4f} Mu mean: {mu.mean().item():.4f} Std mean: {torch.exp(0.5 * sigma.mean()).item():.4f}",
           flush=True, sep="")
+    i += 1
 
 
