@@ -123,8 +123,8 @@ class CarRacingDataset(Dataset):
         return len(self.image_frames)
 
     def __getitem__(self, idx):
-        obs = torch.IntTensor(self.image_frames[idx])
-        obs = obs.transpose(2, 0)
+        obs = torch.IntTensor(self.image_frames[idx][:84])
+        obs = obs.permute(2, 1, 0)
         #action = self.actions[idx]
 
         # MOve the obs to the GPU first then transform. This should half the moving time from CPU to GPU
