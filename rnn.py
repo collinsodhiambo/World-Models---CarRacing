@@ -47,8 +47,23 @@ class RNN(nn.Module):
 
 
 class MixtureDensityModel(nn.Module):
-    def __init__(self):
-        pass
+    def __init__(self,
+                 z_dim: int = 32,
+                 num_mixtures: int = 5,
+                 lstm_output_size: int = 256
+                 ):
+        self.z_dim =  z_dim
+        self.num_mixtures = num_mixtures
+
+        # Outputs: K logits for pi + K * z_dim for mu + K * z_dim for logsigma + 1 done logit
+        out_features = num_mixtures + (2 * num_mixtures * z_dim) + 1
+
+        self.fc = nn.Linear(lstm_output_size,
+                            out_features)
+
+        nn.init.normal_(self.fc.weight, std=0.02)
+        nn.init.zeros_(self.fc.bias)
+        
 
     def forward(self,
                 latent_preds: torch.Tensor,
