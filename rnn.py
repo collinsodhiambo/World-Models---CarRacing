@@ -5,6 +5,7 @@ from torch.nn import functional as F
 class RNN(nn.Module):
     def __init__(self,
                  dropout: float = 0.0):
+        super().__init__()
         self.action_proj = nn.Linear(in_features=4,
                                      out_features=32)
 
@@ -34,14 +35,14 @@ class RNN(nn.Module):
     def forward(self,
                 latent_image_frames: torch.Tensor,
                 actions: torch.Tensor,
-                prev_hidden: torch.Tensor):
+                prev_hidden: torch.Tensor | None = None):
         # latent_image_frames.shape = (B, L, 32)
         # actions.shape             = (B, L, 3)
         # prev_hidden.shape = (num_layers, B, hidden_size) = (1, B, 256)
         actions = self.action_proj(actions) # (B, L, 3) => (B, L, 32)
-        x = torch.cat([latent_image_frames, actions]) # (B, L, 1024 + 32) => (B, L, 1060)
+        x = torch.cat([latent_image_frames, actions], dim=-1) # (B, L, 1024 + 32) => (B, L, 1060)
 
-        out, hidden = self.lstm(x, hidden=prev_hidden)
+        out, hidden = self.lstm(x, prev_hidden)
 
         return out, hidden
 
@@ -52,6 +53,7 @@ class MixtureDensityModel(nn.Module):
                  num_mixtures: int = 5,
                  lstm_output_size: int = 256
                  ):
+        super().__init__()
         self.z_dim =  z_dim
         self.num_mixtures = num_mixtures
 
