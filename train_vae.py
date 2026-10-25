@@ -16,11 +16,11 @@ EPOCHS = 1
 if torch.cuda.is_available():
     device = "cuda"
 
-resume_training:bool = False
+resume_training: bool = True
 model = AutoEncoder(use_residual=True)
 #model = torch.compile(model)
 model.to(device)
-optimizer = Adam(lr=3e-4,
+optimizer = Adam(lr=1e-4,
                  params=model.parameters(),
                  weight_decay=1e-5
                  )
@@ -146,17 +146,17 @@ def compute_vae_loss_fn(x: torch.Tensor,
     Computes total VAE loss.
     loss = Reconstruction Loss + kl_weight * KL Loss.
     """
-    recon_loss = F.mse_loss(x_recon, x, reduction="none").sum(dim=-1).mean()
+    recon_loss = F.l1_loss(x_recon, x, reduction="none").sum(dim=[1, 2, 3]).mean()
 
     # Closed-from KL Divergence across spatial latent dimensions (C, H, W)
     # Sum over latent dimensions [1, 2, 3] then average over the batch
     # mu.shape = (B, 32)
-    kl_loss = -0.5 * torch.sum(1 + logvar - mu.pow(2) - logvar.exp(),
+    kl_loss_raw = -0.5 * torch.sum(1 + logvar - mu.pow(2) - logvar.exp(),
                                dim=-1)
-    kl_loss = kl_loss.clamp(min=kl_tolerance * mu.size(1)).mean()
+    kl_loss_clamped = kl_loss_raw.clamp(min=kl_tolerance * mu.size(1)).mean()
 
-    total_loss = recon_loss + kl_weight * kl_loss
-    return total_loss, recon_loss, kl_loss
+    total_loss = recon_loss + kl_weight * kl_loss_clamped
+    return total_loss, recon_loss, kl_loss_raw.mean()
 
 dataset = CarRacingDataset(device=device,
                   data_path="data.npz"
