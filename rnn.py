@@ -8,8 +8,8 @@ class RNN(nn.Module):
         self.action_proj = nn.Linear(in_features=3,
                                      out_features=32)
 
-        self.lstm = nn.LSTM(input_size=1060,
-                            hidden_size = 1024,
+        self.lstm = nn.LSTM(input_size=64,
+                            hidden_size = 256,
                             num_layers=1,
                             batch_first=True,
                             dropout=dropout)
@@ -35,18 +35,13 @@ class RNN(nn.Module):
                 latent_image_frames: torch.Tensor,
                 actions: torch.Tensor,
                 prev_hidden: torch.Tensor):
-        # latent_image_frames.shape = (B, L, 256, 2, 2)
+        # latent_image_frames.shape = (B, L, 32)
         # actions.shape             = (B, L, 3)
-        # prev_hidden.shape = (num_layers, B, hidden_size) = (1, B, 1024)
-        B, L, C, H, W = latent_image_frames.shape
+        # prev_hidden.shape = (num_layers, B, hidden_size) = (1, B, 256)
         actions = self.action_proj(actions) # (B, L, 3) => (B, L, 32)
-        latent_image_frames = latent_image_frames.view(B, L, -1) # (B, L, 256*2*2) = (B, L, 1024)
         x = torch.cat([latent_image_frames, actions]) # (B, L, 1024 + 32) => (B, L, 1060)
 
         out, hidden = self.lstm(x, hidden=prev_hidden)
-
-        # out.shape = (B, L, 1024). Format to (B, L, 256, 2, 2)
-        out = out.view(B, L, C, H, W)
 
         return out, hidden
 
