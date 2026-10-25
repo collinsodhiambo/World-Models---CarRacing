@@ -41,7 +41,7 @@ def sample_action():
     # 70% chance of high throttle, 30% coasting
     gas      = np.random.uniform(0.3, 1.0) if np.random.rand() > 0.3  else 0.0
 
-    # Kepp brake off most of the time
+    # Keep brake off most of the time
     brake    = np.random.uniform(0.0, 0.4) if np.random.rand() < 0.1 else 0.0
 
     return np.array([steering, gas, brake], dtype=np.float32)
@@ -54,13 +54,14 @@ with tqdm(total=n_examples, desc="Collecting transitions", unit='step') as pbar:
         # Do not save the first 30 frames after reset. env does zoom-in actions which are not good for training
         obs, info = env.reset()
         done = False
+        trunc= False
         consecutive_negative_reward = 0
         for i in range(40):
             _, _, done, *_ = env.step(env.action_space.sample())
 
         # If we are done from the above loop, we wont go inside the below loop, which is what we want.
 
-        while not done:
+        while not (done or trunc):
             if collected >= n_examples or consecutive_negative_reward > 100:
                 break
 
