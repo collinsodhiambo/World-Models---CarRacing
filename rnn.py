@@ -68,18 +68,18 @@ class MixtureDensityModel(nn.Module):
         
 
     def forward(self,
-                latent_preds: torch.Tensor,
-                tau: torch.FloatTensor
+                latent_preds: torch.Tensor
                 ):
         out = self.fc(latent_preds)
 
         # out.shape = (B, L, z_dim)
-        B, L, z_dim = out.shape
-        K = self.num_mixtures
+        B, L, _   = out.shape
+        z_dim     = self.z_dim
+        K         = self.num_mixtures
 
         # Take out the K features and compute their probability
         pi_logits = out[..., :K]
-        log_pi = F.log_softmax(pi_logits, dim=-1) # log softmax for numerical stability
+        log_pi    = F.log_softmax(pi_logits, dim=-1) # log softmax for numerical stability
 
         # mu logits are the following K * z_dim
         mu_logits = out[..., K : K + K * z_dim]
