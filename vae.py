@@ -256,6 +256,8 @@ class AutoEncoder(nn.Module):
 
 
 if __name__ == "__main__":
+    from matplotlib import pyplot as plt
+    import numpy as np
     enc =  Encoder(use_residual=True)
     dec =  Decoder(use_residual=True)
     aut = AutoEncoder(use_residual=True)
@@ -265,13 +267,27 @@ if __name__ == "__main__":
     print(f"Number of parameters in Decoder: {sum([p.numel() for p in dec.parameters()])}")
     print(f"Number of parameters in AutoEncoder: {sum([p.numel() for p in aut.parameters()])}")
 
-    x = torch.randn(32, 3, 64, 64)
+    x = torch.randn(4, 3, 64, 64)
     y = enc(x)
     z = dec(y[0])
 
     x_hat, mu, sigma = aut(x)
     print(y[0].shape, y[1].shape, z.shape)
     print(x_hat.shape, mu.shape, sigma.shape)
+
+    fig, axes = plt.subplots(nrows=2,
+                             ncols=2,
+                             figsize=(20, 20),
+                             sharey=True,
+                             sharex=True
+                             )
+    axes = axes.flatten()
+    # x_hat is of the shape (B, C, H, W). Permute to (B, H, W, C) for plotting and convert to numpy
+    x_hat = x_hat.detach().permute(0, 2, 3, 1).numpy()
+    for i, (ax, x) in enumerate(zip(axes, x_hat)):
+        ax.imshow(x)
+
+    plt.show()
 
 
 
