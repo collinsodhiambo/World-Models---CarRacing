@@ -90,8 +90,42 @@ class MixtureDensityModel(nn.Module):
         sigma     = torch.exp(log_sigma)
 
         # done logit is the last one
-        done = out[..., -1]
+        done = out[..., -1:] # -1 keeps the dimensions [B, L, 1]
 
         return log_pi, mu, sigma, done
+
+class RNNMDM(nn.Module):
+    def __init__(self,
+                 dropout: float = 0.0,
+                 num_mixtures: int = 5):
+        super().__init__()
+        self.rnn = RNN(dropout=dropout)
+        self.mdm = MixtureDensityModel(lstm_output_size=256,
+                                       num_mixtures=num_mixtures,
+                                       z_dim=32
+                                       )
+
+    def forward(self,
+                z: torch.Tensor,
+                actions: torch.Tensor,
+                prev_hidden: torch.Tensor | None = None
+                ):
+        # forward the inputs to the RNN model
+        rnn_out, hidden = self.rnn(z, actions, prev_hidden)
+
+        # forward the rnn_out to the MDM
+        log_pi, mu, sigma, done = self.mdm(rnn_out)
+
+        # return the MDM output.
+        return log_pi, mu, sigma, done, hidden
+
+
+if __name__ == "__main__":
+    actions = torch.randn(32, 100, 4)
+    z       = torch.randn(32, 100, 32)
+
+    model = RNNMDM()
+    log_pi, mu, sigma, done, hidden = model(z, actions)
+    print(log_pi.shape, mu.shape, sigma.shape, done.shape, hidden[0].shape)
 
 
