@@ -236,12 +236,30 @@ class AutoEncoder(nn.Module):
         x_hat     = self.decoder(z)
         return x_hat, mu, logvar
 
+    def load_model_weights(self,
+                           model_file_path: str = "model_state_dict.pt"):
+        import os
+        if not os.path.exists(model_file_path):
+            raise FileNotFoundError(f"Provided file path {model_file_path} does not exists!")
+        if not os.path.isfile(model_file_path):
+            raise FileNotFoundError(f"{model_file_path} is not a file!")
+
+        sd = torch.load(model_file_path,
+                        map_location="cpu",
+                        weights_only=True
+                        )
+        self.encoder.load_state_dict(sd['encoder_state_dict'])
+        self.decoder.load_state_dict(sd['decoder_state_dict'])
+
+        print("Weights loaded successfully")
+
 
 
 if __name__ == "__main__":
     enc =  Encoder(use_residual=True)
     dec =  Decoder(use_residual=True)
     aut = AutoEncoder(use_residual=True)
+    aut.load_model_weights()
 
     print(f"Number of parameters in Encoder: {sum([p.numel() for p in enc.parameters()])}")
     print(f"Number of parameters in Decoder: {sum([p.numel() for p in dec.parameters()])}")
