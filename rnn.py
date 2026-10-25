@@ -14,7 +14,7 @@ class RNN(nn.Module):
                             batch_first=True,
                             dropout=dropout)
 
-        nn.init.normal_(self.action_proj.weight, mean=0.02)
+        nn.init.normal_(self.action_proj.weight, std=0.02)
         nn.init.zeros_(self.action_proj.bias)
 
         nn.init.xavier_uniform_(self.lstm.weight_ih_l0)
