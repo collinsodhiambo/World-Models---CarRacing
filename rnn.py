@@ -5,7 +5,7 @@ from torch.nn import functional as F
 class RNN(nn.Module):
     def __init__(self,
                  dropout: float = 0.0):
-        self.action_proj = nn.Linear(in_features=3,
+        self.action_proj = nn.Linear(in_features=4,
                                      out_features=32)
 
         self.lstm = nn.LSTM(input_size=64,
