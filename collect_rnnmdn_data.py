@@ -43,17 +43,17 @@ obs_buffer  = np.zeros((batched_dim,
                       )
 action_buffer= np.zeros((batched_dim,
                          sequence_len,
-                         *action_space
+action_space
                          ),
-                        dtype=np.uint8
+                        dtype=np.float32
                         )
-done_buffer  = np.zeros((batched_dim,
+not_done_buffer  = np.zeros((batched_dim,
                          sequence_len,
                          1),
                         dtype=np.uint8)
 reward_buffer=np.zeros((batched_dim, sequence_len, 1), dtype=np.float32)
 
-def sample_action():
+def sample_action(consecutive_negative_reward: float = 0.0):
     """
     Biases gas positive, minimizes random breaking and smooths steering over time.
     """
@@ -65,10 +65,76 @@ def sample_action():
     # keep brake off most of the time
     brake    = np.random.uniform(0.0, 0.4) if np.random.rand() < 0.1 else 0.0
 
-    return np.array([steering, gas, brake],
+    return np.array([steering, gas, brake, consecutive_negative_reward / 200.0],
                     dtype=np.float32)
 
-collected = 0
+collected   = 0
+batch_count = -1
+batch_idx   = 0
+
+done      = True
+trunc     = True
+obs, info = env.reset()
+consecutive_negative_reward = 0
+
+with tqdm(total=n_examples, desc="Collecting transitions", unit="step") as pbar:
+    while collected < (sequence_len * batched_dim):
+        reward    = 0.0
+        batch_idx = 0
+        batch_count += 1
+        if batched_dim == batch_count:
+            break
+
+        if (done or trunc):
+            obs, info = env.reset()
+            consecutive_negative_reward = 0
+            action    = sample_action()
+            for i in range(40):
+                action = sample_action(consecutive_negative_reward)
+                obs, reward, done, trunc, _ = env.step(action[:3])
+
+            obs_buffer[batch_count][batch_idx]    = obs
+            action_buffer[batch_count][batch_idx] = action
+            not_done_buffer[batch_count][batch_idx]   = not np.logical_or(done, trunc)
+            reward_buffer[batch_count][batch_idx] = reward
+
+            batch_idx   += 1
+
+        while not (done or trunc or batch_idx >= sequence_len):
+            if collected >= (sequence_len * batched_dim) or batch_count >= batched_dim:
+                break
+            if consecutive_negative_reward >= 200:
+                done = True
+                break
+
+            action = sample_action(consecutive_negative_reward)
+            obs, reward, done, trunc, info = env.step(action[:3])
+
+            if args.env_name == "CarRacing-v3":
+                if float(reward) < 0:
+                    consecutive_negative_reward += 1
+                else:
+                    consecutive_negative_reward = 0
+
+            obs_buffer[batch_count][batch_idx]    = obs
+            action_buffer[batch_count][batch_idx] = action
+            not_done_buffer[batch_count][batch_idx]   = not np.logical_or(done, trunc)
+            reward_buffer[batch_count][batch_idx] = reward
+
+            collected += 1
+            batch_idx += 1
+            pbar.update(1)
+
+env.close()
+print(f"[INFO]: Data collection completed. Saving {collected} training examples at {output_path}")
+np.savez_compressed(
+    output_path,
+    obs=obs_buffer,
+    actions=action_buffer,
+    not_dones=not_done_buffer,
+    rewards=reward_buffer
+)
+print("Done.")
 
 
 
