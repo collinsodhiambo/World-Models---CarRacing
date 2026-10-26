@@ -29,7 +29,7 @@ args         = ap.parse_args()
 env          = gym.make(args.env_name, render_mode="rgb_array")
 
 obs_space    = env.observation_space.shape # (96, 96, 3)
-action_space = env.action_space.shape
+action_space = 4 #env.action_space.shape
 
 n_examples  = args.n_examples
 output_path = args.output_path
