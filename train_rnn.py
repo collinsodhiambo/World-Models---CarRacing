@@ -3,6 +3,7 @@ import torch
 import numpy as np
 from torch import nn
 from rnn import RNNMDM
+from typing import Sequence
 from torch.optim import Adam
 from torch.nn import functional as F
 from torch.utils.data import DataLoader, Dataset
@@ -10,7 +11,9 @@ from torchvision.transforms import v2 as Compose
 
 class RNNDataset(Dataset):
     def __init__(self,
-                 data_path: str = "mdn_data.npz"):
+                 data_path: str = "mdn_data.npz",
+                 device: torch.Device | str = "cpu"
+                 ) -> None:
         super().__init__()
         assert os.path.exists(data_path), f"Provided data path does not exists! {data_path}"
         assert os.path.isfile(data_path), f"{data_path} is not a file!"
@@ -31,11 +34,23 @@ class RNNDataset(Dataset):
             Compose.Resize((64, 64))
         ])
 
-    def __len__(self):
+        self.device = device
+
+    def __len__(self) -> int:
         return len(self.actions)
 
-    def __getitem__(self, idx):
-        pass
+    def __getitem__(self, idx) -> Sequence[torch.Tensor]:
+        obs       = self.image_frames[idx] # (80, 3, 96, 96)
+        actions   = self.not_dones[idx]    # (80, 4)
+        not_dones = self.not_dones[idx]    # (80, 1)
+        rewards   = self.rewards[idx]      # (80, 1)
+
+        obs       = obs.to(self.device)
+        obs       = self.transforms(obs)    # (80, 3, 64, 64)
+        next_obs  = obs[1:]                 # (79, 3, 64, 64)
+        curr_obs  = obs[:-1]                # (79, 3, 64, 64)
+
+        return curr_obs, next_obs, actions.to(self.device), not_dones.to(self.device), rewards.to(self.device)
         
 def mdn_loss_function():
     pass
