@@ -52,8 +52,23 @@ class RNNDataset(Dataset):
 
         return curr_obs, next_obs, actions.to(self.device), not_dones.to(self.device), rewards.to(self.device)
         
-def mdn_loss_function():
-    pass
+def mdn_loss_function(log_pi : torch.Tensor,
+                      mu     : torch.Tensor,
+                      sigma  : torch.Tensor,
+                      z_next : torch.Tensor
+                      ) ->     torch.Tensor:
+    # L_mdn = -log(Sum_K (exp(log pi_k + log N(next_latent; mu_k, sigma_k))))
+    # mu and sigma shape: (B, L, K, 32) where L = 79, K = 5
+    #z_next: (B, L, 32) expand to (B, L, 1, 32) to broadcast with (B, L, K, 32) from mu and sigma
+    log_normal = -0.5 * (
+        torch.sum(((z_next - mu) / sigma) ** 2, dim=-1) + 2.0 * torch.sum(torch.log(sigma), dim=-1) + mu.size(-1) * 1.837877 # log(2*pi)
+        ) # shape: (B, L, K), summed along last dimension
+
+    # Combine with the mixture weights using logsumexp: log(sum(pi * N))
+    log_prob = torch.logsumexp(log_pi + log_normal, dim=-1) # shape: (B, L)
+
+    return -torch.mean(log_prob)
+
 
 @torch.no_grad()
 def sample_next_latent():
