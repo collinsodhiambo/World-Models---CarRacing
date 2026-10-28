@@ -242,15 +242,15 @@ class AutoEncoder(nn.Module):
         x_hat     = self.decoder(z)
         return x_hat, mu, logvar
 
-    def load_model_weights(self,
-                           model_file_path: str = "model_state_dict.pt"):
+    def load_weights(self,
+                           file_path: str = "autoencoder_weights.pt"):
         import os
-        if not os.path.exists(model_file_path):
-            raise FileNotFoundError(f"Provided file path {model_file_path} does not exists!")
-        if not os.path.isfile(model_file_path):
-            raise FileNotFoundError(f"{model_file_path} is not a file!")
+        if not os.path.exists(file_path):
+            raise FileNotFoundError(f"Provided file path {file_path} does not exists!")
+        if not os.path.isfile(file_path):
+            raise FileNotFoundError(f"{file_path} is not a file!")
 
-        sd = torch.load(model_file_path,
+        sd = torch.load(file_path,
                         map_location="cpu",
                         weights_only=True
                         )
@@ -258,6 +258,15 @@ class AutoEncoder(nn.Module):
         self.decoder.load_state_dict(sd['decoder_state_dict'])
 
         print("Weights loaded successfully")
+
+    def save_weights(self,
+                     file_path: str = "autoencoder_weights.pt"):
+        data = {
+            "encoder_state_dict": self.encoder.state_dict(),
+            "decoder_state_dict": self.decoder.state_dict()
+        }
+
+        torch.save(data, file_path)
 
 
 
