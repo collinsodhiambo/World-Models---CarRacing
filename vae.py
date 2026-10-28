@@ -51,9 +51,10 @@ class Conv(nn.Module):
         x = self.bn(x)
         x = F.leaky_relu(x)
 
-        if self.conv_proj is not None:
+        if self.use_residual:
             identity = self.conv_proj(identity) if self.conv_proj is not None else identity
             x = identity + x
+
         return x
 
 class ConvBlock(nn.Module):
@@ -152,12 +153,15 @@ class DeConvBlock(nn.Module):
             layers.append(Conv(in_channels=in_channels,
                                out_channels=in_channels,
                                stride=1,
-                               padding=1))
+                               padding=1,
+                               use_residual=use_residual))
 
         layers.append(Conv(in_channels=in_channels,
                            out_channels=out_channels,
                            stride=1,
-                           padding=1))
+                           padding=1,
+                           use_residual=use_residual
+                           ))
 
         self.layers = nn.ModuleList(layers)
 
