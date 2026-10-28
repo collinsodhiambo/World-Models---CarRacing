@@ -22,7 +22,8 @@ class Conv(nn.Module):
 
         # if we are using residual, we will need to project the first layers output from H to H/2
         self.conv_proj = None
-        if use_residual and (stride != 1 and in_channels != out_channels):
+        self.use_residual = use_residual
+        if use_residual and (stride != 1 or in_channels != out_channels):
             self.conv_proj = nn.Conv2d(kernel_size=1,
                                    in_channels=in_channels,
                                    out_channels=out_channels,
