@@ -205,7 +205,8 @@ class Decoder(nn.Module):
                                padding=1)
 
         nn.init.xavier_uniform_(self.conv5.weight)
-        nn.init.zeros_(self.conv5.bias)
+        if self.conv5.bias is not None:
+            nn.init.zeros_(self.conv5.bias)
 
 
     def forward(self, x):
