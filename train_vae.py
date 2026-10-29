@@ -10,6 +10,10 @@ from torch.utils.data import Dataset, DataLoader
 from torchvision.transforms import v2 as Compose
 from torchvision.utils import make_grid, save_image
 
+from torch.distributed import init_process_group, destroy_process_group # "I am the destroyer of the world"
+from torch.nn.parallel import DistributedDataParallel as DDP
+from torch import distributed as dist
+
 def save_model(autoencoder: AutoEncoder,
                optimizer: Adam
                ) -> None:
@@ -154,12 +158,42 @@ def train(lr              : float=3e-4,
     device = "cpu"
     BATCH_SIZE = batch_size
     EPOCHS = epochs
-    if torch.cuda.is_available():
-        device = "cuda"
+
+    is_ddp = int(os.environ.get("RANK", -1)) != -1
+    if is_ddp:
+        assert torch.cuda.is_available(), "DDP is only supported in cuda mode. cuda not available"
+
+        init_process_group(backend="nccl") # nvidia cuda communications library
+        ddp_rank       = int(os.environ["RANK"])
+        ddp_local_rank = int(os.environ['LOCAL_RANK'])
+        ddp_world_size = int(os.environ['WORLD_SIZE'])
+        device         = f'cuda:{ddp_local_rank}'
+        torch.cuda.set_device(device)
+        master_process = ddp_rank == 0
+
+        if master_process:
+            print(f"[INFO]: DDP run: ddp_rank: {ddp_rank} ddp_local_rank: {ddp_local_rank} World Size: {ddp_world_size}")
+    else:
+        # Running on 1 GPU
+        ddp_rank       = 0
+        ddp_local_rank = 0
+        ddp_world_size = 1
+        master_process = True
+
+        if torch.cuda.is_available():
+            device     = 'cuda'
+
+    device_type = 'cuda' if device.startswith('cuda') else 'cpu'
+
+    torch.manual_seed(42)
+    torch.cuda.manual_seed(42) # ignored if we do not have a cuda GPU
 
     model = AutoEncoder(use_residual=use_residual)
-    #model = torch.compile(model)
-    model.to(device)
+    model = torch.compile(model)
+    if is_ddp:
+        model = DDP(model, device_ids=[ddp_local_rank])
+
+    raw_model = model.module if ddp else model
     optimizer = Adam(lr=lr,
                      params=model.parameters(),
                      weight_decay=weight_decay
@@ -193,30 +227,31 @@ def train(lr              : float=3e-4,
             #    kl_weight = min(1e-3, i / 500 * 1e-3)
             optimizer.zero_grad()
             x_hat, mu, sigma = model(x)
-            total_loss, recon_loss, kl_loss = compute_vae_loss_fn(x=x,
-                                                                  x_recon=x_hat,
-                                                                  mu=mu,
-                                                                  logvar=sigma,
-                                                                  kl_weight=kl_weight
-                                                                  )
+            total_loss, recon_loss, kl_loss = compute_vae_loss_fn(x=x,                                             x_recon=x_hat,                                    mu=mu,                                           logvar=sigma,                                    kl_weight=kl_weight                              )
+
+            model.require_backward_grad_sync = True
             total_loss.backward()
             optimizer.step()
 
 
-            if i % 20 == 0:
-                log_vae_visualizations(model,
-                                   val_batch,
-                                   i,
-                                   save_dir="samples",
-                                   device=device)
-                if total_loss < BEST_LOSS:
-                    print(f"New best loss: {BEST_LOSS} -> {total_loss:.4f}")
-                    BEST_LOSS = total_loss
-                    save_model(model, optimizer)
+            if is_ddp:
+                dist.all_reduce(total_loss, op=dist.ReduceOp.AVG)
 
-            print(f"Total Loss: {total_loss:.4f} KL Loss: {kl_loss:.4f} Reconstruction Loss: {recon_loss:.4f} Mu mean: {mu.mean().item():.4f} Std mean: {torch.exp(0.5 * sigma.mean()).item():.4f}",
-                  flush=True, sep="")
-            i += 1
+            if master_process:
+                if i % 20 == 0:
+                    log_vae_visualizations(raw_model,
+                                       val_batch,
+                                       i,
+                                       save_dir="samples",
+                                       device=device)
+                    if total_loss < BEST_LOSS:
+                        print(f"New best loss: {BEST_LOSS} -> {total_loss:.4f}")
+                        BEST_LOSS = total_loss
+                        save_model(raw_model, optimizer)
+
+                print(f"Total Loss: {total_loss:.4f} KL Loss: {kl_loss:.4f} Reconstruction Loss: {recon_loss:.4f} Mu mean: {mu.mean().item():.4f} Std mean: {torch.exp(0.5 * sigma.mean()).item():.4f}",
+                      flush=True, sep="")
+                i += 1
 
 
 if __name__ == "__main__":
