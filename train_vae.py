@@ -10,7 +10,8 @@ from torch.utils.data import Dataset, DataLoader
 from torchvision.transforms import v2 as Compose
 from torchvision.utils import make_grid, save_image
 
-from torch.distributed import init_process_group, destroy_process_group # "I am the destroyer of the world"
+from torch.distributed import init_process_group, destroy_process_group
+from torch.utils.data import DistributedSampler
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch import distributed as dist
 
@@ -121,9 +122,9 @@ class CarRacingDataset(Dataset):
         return len(self.image_frames)
 
     def __getitem__(self, idx):
-        obs = torch.IntTensor(self.image_frames[self.ddp_rank][idx][:84]) # (84, 96, 3)
+        obs = torch.IntTensor(self.image_frames[idx][:84]) # (84, 96, 3)
         obs = obs.permute(2, 0, 1)
-        #action = self.actions[self.ddp_rank][idx]
+        #action = self.actions[idx]
 
         # MOve the obs to the GPU first then transform. This should half the moving time from CPU to GPU
         obs = obs.to(device=self.device)
@@ -208,14 +209,17 @@ def train(lr              : float=3e-4,
                      )
 
     dataset = CarRacingDataset(device=device,
-                      data_path="data.npz",
-                               ddp_rank=ddp_rank,
-                               ddp_world_size=ddp_world_size
+                      data_path="data.npz"
                                )
+    sampler = DistributedSampler(dataset=dataset,
+                                 num_replicas=ddp_world_size,rank=ddp_rank,
+                                 shuffle=True
+                                 ) if is_ddp else None
     data_loader = DataLoader(
         dataset=dataset,
         batch_size=BATCH_SIZE,
-        shuffle=True
+        shuffle=(sampler is None),
+        sampler=sampler
     )
 
     print("Starting training run...")
@@ -231,7 +235,10 @@ def train(lr              : float=3e-4,
                                        )
 
     kl_weight = 1.0
-    for i in range(EPOCHS):
+    for epoch in range(EPOCHS):
+        if is_ddp and sampler is not None:
+            sampler.set_epoch(epoch)
+
         for x in tqdm(data_loader):
             #if i > 100:
             #    kl_weight = min(1e-3, i / 500 * 1e-3)
