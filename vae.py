@@ -149,19 +149,19 @@ class DeConvBlock(nn.Module):
 
         self.use_residual = use_residual
         layers = []
-        for i in range(0, n_repeats - 1): # e.g., next 3 layers
-            layers.append(Conv(in_channels=in_channels,
-                               out_channels=in_channels,
-                               stride=1,
-                               padding=1,
-                               use_residual=use_residual))
-
         layers.append(Conv(in_channels=in_channels,
                            out_channels=out_channels,
                            stride=1,
                            padding=1,
                            use_residual=use_residual
                            ))
+        for i in range(0, n_repeats - 1): # e.g., next 3 layers
+            layers.append(Conv(in_channels=out_channels,
+                               out_channels=out_channels,
+                               stride=1,
+                               padding=1,
+                               use_residual=use_residual))
+
 
         self.layers = nn.ModuleList(layers)
 
@@ -291,7 +291,6 @@ if __name__ == "__main__":
     z = dec(y[0])
     print(time.time() - t1)
 
-    import sys; sys.exit(0)
     x_hat, mu, sigma = aut(x)
     print(y[0].shape, y[1].shape, z.shape)
     print(x_hat.shape, mu.shape, sigma.shape)
