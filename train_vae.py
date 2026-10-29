@@ -187,11 +187,11 @@ def train(lr              : float=3e-4,
     torch.manual_seed(42)
     torch.cuda.manual_seed(42) # ignored if we do not have a cuda GPU
 
-    model = AutoEncoder(use_residual=use_residual)
-    model = torch.compile(model)
+    model = AutoEncoder(use_residual=use_residual).to(device=device)
     if is_ddp:
         model = DDP(model, device_ids=[ddp_local_rank])
 
+    model = torch.compile(model)
     raw_model = model.module if is_ddp else model
     optimizer = Adam(lr=lr,
                      params=model.parameters(),
@@ -236,13 +236,15 @@ def train(lr              : float=3e-4,
             x_hat, mu, sigma = model(x)
             total_loss, recon_loss, kl_loss = compute_vae_loss_fn(x=x,                                             x_recon=x_hat,                                    mu=mu,                                           logvar=sigma,                                    kl_weight=kl_weight                              )
 
-            model.require_backward_grad_sync = True
             total_loss.backward()
             optimizer.step()
 
 
             if is_ddp:
-                dist.all_reduce(total_loss, op=dist.ReduceOp.AVG)
+                loss_to_log = total_loss.detach()
+                dist.all_reduce(loss_to_log, op=dist.ReduceOp.AVG)
+            else:
+                loss_to_log = total_loss
 
             if master_process:
                 if i % 20 == 0:
@@ -251,14 +253,17 @@ def train(lr              : float=3e-4,
                                        i,
                                        save_dir="samples",
                                        device=device)
-                    if total_loss < BEST_LOSS:
+                    if loss_to_log < BEST_LOSS:
                         print(f"New best loss: {BEST_LOSS} -> {total_loss:.4f}")
-                        BEST_LOSS = total_loss
+                        BEST_LOSS = loss_to_log
                         save_model(raw_model, optimizer)
 
-                print(f"Total Loss: {total_loss:.4f} KL Loss: {kl_loss:.4f} Reconstruction Loss: {recon_loss:.4f} Mu mean: {mu.mean().item():.4f} Std mean: {torch.exp(0.5 * sigma.mean()).item():.4f}",
+                print(f"Total Loss: {loss_to_log:.4f} KL Loss: {kl_loss:.4f} Reconstruction Loss: {recon_loss:.4f} Mu mean: {mu.mean().item():.4f} Std mean: {torch.exp(0.5 * sigma.mean()).item():.4f}",
                       flush=True, sep="")
                 i += 1
+
+    if is_ddp:
+        destroy_process_group()
 
 
 if __name__ == "__main__":
@@ -303,3 +308,4 @@ if __name__ == "__main__":
           use_residual    = args.use_residual,
           weight_decay    = args.weight_decay
           )
+    #torchrun --standalone --nproc_per_node=8 train_vae.py
