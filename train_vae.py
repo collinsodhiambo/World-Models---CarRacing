@@ -89,18 +89,26 @@ def log_vae_visualizations(model: AutoEncoder,
 
 class CarRacingDataset(Dataset):
     def __init__(self,
-                 data_path: str,
-                 device: str = "cpu"
+                 data_path      : str,
+                 device         : str = "cpu",
+                 ddp_rank       : int = 0,
+                 ddp_world_size : int = 1
                  ):
 
         assert os.path.exists(data_path), f"Provided image path {data_path} does not exists!"
         assert os.path.isfile(data_path), f"{data_path} must be a file!"
 
-        data = np.load(data_path)
-        self.image_frames = data['obs']
-        #self.actions      = data['actions']
+        self.ddp_rank     = ddp_rank
+        self.world_size   = ddp_world_size
 
-        self.transforms = transforms = Compose.Compose([
+        data              = np.load(data_path)
+        self.image_frames = torch.from_numpy(data['obs'])
+        #self.actions      = torch.from_numpy(data['actions'])
+        # images shape: (B, 64, 64, 3), we want to divide B into world size units.
+        self.image_frames = torch.chunk(self.image_frames, chunks=self.world_size, dim=0)
+        #self.actions     = torch.chunk(self.actions, chunks=self.world_size, dim=0)
+
+        self.transforms   = Compose.Compose([
                                         Compose.ToDtype(torch.float32),
             Compose.Lambda(lambda x: x / 255.0 ),
                                         Compose.Resize((64, 64)),
@@ -113,9 +121,9 @@ class CarRacingDataset(Dataset):
         return len(self.image_frames)
 
     def __getitem__(self, idx):
-        obs = torch.IntTensor(self.image_frames[idx][:84])
-        obs = obs.permute(2, 1, 0)
-        #action = self.actions[idx]
+        obs = torch.IntTensor(self.image_frames[self.ddp_rank][idx][:84]) # (84, 96, 3)
+        obs = obs.permute(2, 0, 1)
+        #action = self.actions[self.ddp_rank][idx]
 
         # MOve the obs to the GPU first then transform. This should half the moving time from CPU to GPU
         obs = obs.to(device=self.device)
@@ -193,14 +201,16 @@ def train(lr              : float=3e-4,
     if is_ddp:
         model = DDP(model, device_ids=[ddp_local_rank])
 
-    raw_model = model.module if ddp else model
+    raw_model = model.module if is_ddp else model
     optimizer = Adam(lr=lr,
                      params=model.parameters(),
                      weight_decay=weight_decay
                      )
 
     dataset = CarRacingDataset(device=device,
-                      data_path="data.npz"
+                      data_path="data.npz",
+                               ddp_rank=ddp_rank,
+                               ddp_world_size=ddp_world_size
                                )
     data_loader = DataLoader(
         dataset=dataset,
