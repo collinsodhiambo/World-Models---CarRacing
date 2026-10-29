@@ -127,12 +127,12 @@ def compute_vae_loss_fn(x: torch.Tensor,
                         logvar: torch.Tensor, # Also called sigma
                         kl_weight: float = 1.0,
                         kl_tolerance: float = 0.5
-                        ) -> Tuple[torch.FloatTensor, torch.FloatTensor, torch.FloatTensor | torch.Tensor]:
+                        ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor | torch.Tensor]:
     """
     Computes total VAE loss.
     loss = Reconstruction Loss + kl_weight * KL Loss.
     """
-    recon_loss = F.l1_loss(x_recon, x, reduction="none").sum(dim=[1, 2, 3]).mean()
+    recon_loss = F.mse_loss(x_recon, x, reduction="none").sum(dim=[1, 2, 3]).mean()
 
     # Closed-from KL Divergence across spatial latent dimensions (C, H, W)
     # Sum over latent dimensions [1, 2, 3] then average over the batch
