@@ -238,6 +238,7 @@ class AutoEncoder(nn.Module):
 
     def forward(self, x):
         mu, logvar = self.encoder(x)
+        logvar     = logvar.clamp(min=-10.0, max=2.0)
         z         = self.reparameterize(mu, logvar)
         x_hat     = self.decoder(z)
         return x_hat, mu, logvar
