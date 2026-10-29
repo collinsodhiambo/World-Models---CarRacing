@@ -119,6 +119,28 @@ class RNNMDM(nn.Module):
         # return the MDM output.
         return log_pi, mu, sigma, done, hidden
 
+    def save_weights(self,
+             path_name: str = "rnn_mdn.pt"
+             ) -> None:
+        data = {
+            "rnn_state_dict": self.rnn.state_dict(),
+            "mdn_state_dict": self.mdm.state_dict()
+        }
+        torch.save(data, path_name)
+        #print(f"[INFO]: Weights saved at {path_name} successfully.")
+
+    def load_weights(self,
+                     path_name: str = "rnn_mdn.pt"
+                     ) -> None:
+        ckpt = torch.load(path_name,
+                          map_location='cpu',
+                          weights_only=True
+                          )
+        self.rnn.load_state_dict(ckpt['rnn_state_dict'])
+        self.mdm.load_state_dict(ckpt['mdn_state_dict'])
+
+        #print(f"[INFO]: Model weights loaded from {path_name} successfully.")
+
 
 if __name__ == "__main__":
     actions = torch.randn(32, 100, 4)
@@ -126,6 +148,7 @@ if __name__ == "__main__":
 
     model = RNNMDM()
     log_pi, mu, sigma, done, hidden = model(z, actions)
+    print(f"Parameter count: {sum([p.numel() for p in model.parameters()])}")
     print(log_pi.shape, mu.shape, sigma.shape, done.shape, hidden[0].shape)
 
 
