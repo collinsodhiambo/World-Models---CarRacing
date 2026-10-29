@@ -185,21 +185,21 @@ class Decoder(nn.Module):
                                  use_residual=use_residual) # (B, 256, 4, 4) => (B, 128, 8, 8)
         self.conv2 = DeConvBlock(in_channels=128,
                                  out_channels=64,
-                                 n_repeats=4,
+                                 n_repeats=5,
                                  use_residual=use_residual
                                  ) # (128, 8, 8) => (64, 16, 16)
         self.conv3 = DeConvBlock(in_channels=64,
                                  out_channels=32,
-                                 n_repeats=4,
+                                 n_repeats=5,
                                  use_residual=use_residual
                                  ) # (64, 16, 16) => (32, 32, 32), 
         self.conv4 = DeConvBlock(in_channels=32,
-                                 out_channels=8,
+                                 out_channels=32,
                                  n_repeats=4,
                                  use_residual=use_residual
-                                 ) # (32, 32, 32) => (8, 64, 64)
+                                 ) # (32, 32, 32) => (32, 64, 64)
         self.conv5 = nn.Conv2d(kernel_size=3,
-                               in_channels=8,
+                               in_channels=32,
                                out_channels=3,
                                stride=1,
                                padding=1)
