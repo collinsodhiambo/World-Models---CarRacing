@@ -91,30 +91,20 @@ def log_vae_visualizations(model: AutoEncoder,
 class CarRacingDataset(Dataset):
     def __init__(self,
                  data_path      : str,
-                 device         : str = "cpu",
-                 ddp_rank       : int = 0,
-                 ddp_world_size : int = 1
+                 device         : str = "cpu"
                  ):
 
         assert os.path.exists(data_path), f"Provided image path {data_path} does not exists!"
         assert os.path.isfile(data_path), f"{data_path} must be a file!"
 
-        self.ddp_rank     = ddp_rank
-        self.world_size   = ddp_world_size
-
         data              = np.load(data_path)
-        self.image_frames = torch.from_numpy(data['obs'])
+        self.image_frames = data['obs']
         #self.actions      = torch.from_numpy(data['actions'])
-        # images shape: (B, 64, 64, 3), we want to divide B into world size units.
-        self.image_frames = torch.chunk(self.image_frames, chunks=self.world_size, dim=0)
-        #self.actions     = torch.chunk(self.actions, chunks=self.world_size, dim=0)
 
-        self.transforms   = Compose.Compose([
-                                        Compose.ToDtype(torch.float32),
-            Compose.Lambda(lambda x: x / 255.0 ),
-                                        Compose.Resize((64, 64)),
-            Compose.RandomVerticalFlip()
-                                        ])
+        self.transforms   = Compose.Compose([Compose.ToDtype(torch.float32),
+                                             Compose.Lambda(lambda x: x / 255.0 ),
+                                             Compose.Resize((64, 64))
+                                             ])
 
         self.device = device
 
