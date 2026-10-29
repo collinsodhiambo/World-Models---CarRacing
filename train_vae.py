@@ -99,7 +99,8 @@ class CarRacingDataset(Dataset):
         self.transforms = transforms = Compose.Compose([
                                         Compose.ToDtype(torch.float32),
             Compose.Lambda(lambda x: x / 255.0 ),
-                                        Compose.Resize((64, 64))
+                                        Compose.Resize((64, 64)),
+            Compose.RandomVerticalFlip()
                                         ])
 
         self.device = device
