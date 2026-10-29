@@ -10,21 +10,6 @@ from torch.utils.data import Dataset, DataLoader
 from torchvision.transforms import v2 as Compose
 from torchvision.utils import make_grid, save_image
 
-device = "cpu"
-BATCH_SIZE = 64
-EPOCHS = 1
-if torch.cuda.is_available():
-    device = "cuda"
-
-resume_training: bool = True
-model = AutoEncoder(use_residual=True)
-#model = torch.compile(model)
-model.to(device)
-optimizer = Adam(lr=1e-4,
-                 params=model.parameters(),
-                 weight_decay=1e-5
-                 )
-
 def save_model(autoencoder: AutoEncoder,
                optimizer: Adam
                ) -> None:
@@ -158,56 +143,120 @@ def compute_vae_loss_fn(x: torch.Tensor,
     total_loss = recon_loss + kl_weight * kl_loss_clamped
     return total_loss, recon_loss, kl_loss_raw.mean()
 
-dataset = CarRacingDataset(device=device,
-                  data_path="data.npz"
-                           )
-data_loader = DataLoader(
-    dataset=dataset,
-    batch_size=BATCH_SIZE,
-    shuffle=True
-)
+def train(lr              : float=3e-4,
+          epochs          : int  = 1,
+          batch_size      : int  = 64,
+          resume_training : bool = False,
+          use_residual    : bool = True,
+          weight_decay    : float=1e-5
+          ):
+    device = "cpu"
+    BATCH_SIZE = batch_size
+    EPOCHS = epochs
+    if torch.cuda.is_available():
+        device = "cuda"
 
-print("Starting training run...")
-BEST_LOSS = float("inf")
-i = 0
+    model = AutoEncoder(use_residual=use_residual)
+    #model = torch.compile(model)
+    model.to(device)
+    optimizer = Adam(lr=lr,
+                     params=model.parameters(),
+                     weight_decay=weight_decay
+                     )
+
+    dataset = CarRacingDataset(device=device,
+                      data_path="data.npz"
+                               )
+    data_loader = DataLoader(
+        dataset=dataset,
+        batch_size=BATCH_SIZE,
+        shuffle=True
+    )
+
+    print("Starting training run...")
+    BEST_LOSS = float("inf")
+    i = 0
 
 # grab a fixed batch of data for validation before training starts
-val_batch = next(iter(data_loader))
-if resume_training:
-    model, optimizer = load_model(model,
-                                       optimizer,
-                                       "model_state_dict.pt"
-                                   )
+    val_batch = next(iter(data_loader))
+    if resume_training:
+        model, optimizer = load_model(model,
+                                           optimizer,
+                                           "model_state_dict.pt"
+                                       )
 
-kl_weight = 1.0
-for x in tqdm(data_loader):
-    #if i > 100:
-    #    kl_weight = min(1e-3, i / 500 * 1e-3)
-    optimizer.zero_grad()
-    x_hat, mu, sigma = model(x)
-    total_loss, recon_loss, kl_loss = compute_vae_loss_fn(x=x,
-                                                          x_recon=x_hat,
-                                                          mu=mu,
-                                                          logvar=sigma,
-                                                          kl_weight=kl_weight
-                                                          )
-    total_loss.backward()
-    optimizer.step()
-
-
-    if i % 20 == 0:
-        log_vae_visualizations(model,
-                           val_batch,
-                           i,
-                           save_dir="samples",
-                           device=device)
-        if total_loss < BEST_LOSS:
-            print(f"New best loss: {BEST_LOSS} -> {total_loss:.4f}")
-            BEST_LOSS = total_loss
-            save_model(model, optimizer)
-
-    print(f"Total Loss: {total_loss:.4f} KL Loss: {kl_loss:.4f} Reconstruction Loss: {recon_loss:.4f} Mu mean: {mu.mean().item():.4f} Std mean: {torch.exp(0.5 * sigma.mean()).item():.4f}",
-          flush=True, sep="")
-    i += 1
+    kl_weight = 1.0
+    for i in range(EPOCHS):
+        for x in tqdm(data_loader):
+            #if i > 100:
+            #    kl_weight = min(1e-3, i / 500 * 1e-3)
+            optimizer.zero_grad()
+            x_hat, mu, sigma = model(x)
+            total_loss, recon_loss, kl_loss = compute_vae_loss_fn(x=x,
+                                                                  x_recon=x_hat,
+                                                                  mu=mu,
+                                                                  logvar=sigma,
+                                                                  kl_weight=kl_weight
+                                                                  )
+            total_loss.backward()
+            optimizer.step()
 
 
+            if i % 20 == 0:
+                log_vae_visualizations(model,
+                                   val_batch,
+                                   i,
+                                   save_dir="samples",
+                                   device=device)
+                if total_loss < BEST_LOSS:
+                    print(f"New best loss: {BEST_LOSS} -> {total_loss:.4f}")
+                    BEST_LOSS = total_loss
+                    save_model(model, optimizer)
+
+            print(f"Total Loss: {total_loss:.4f} KL Loss: {kl_loss:.4f} Reconstruction Loss: {recon_loss:.4f} Mu mean: {mu.mean().item():.4f} Std mean: {torch.exp(0.5 * sigma.mean()).item():.4f}",
+                  flush=True, sep="")
+            i += 1
+
+
+if __name__ == "__main__":
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--lr",
+                    type=float,
+                    default=3e-4,
+                    help="Learning rate. Defaut: 3e-4"
+                    )
+    ap.add_argument("--epochs",
+                    type=int,
+                    default=1,
+                    help="How many epochs to train the model on. Defaut: 1"
+                    )
+    ap.add_argument("--batch-size",
+                    type=int,
+                    default=64,
+                    help="Mini-batch size. Defaut: 64"
+                    )
+    ap.add_argument("--resume-training",
+                    type=bool,
+                    default=False,
+                    help="Whether to resume training from previous checkpoint. Defaut: False"
+                    )
+    ap.add_argument("--use-residual",
+                    type=bool,
+                    default=True,
+                    help="Whether to use residual connections in the AutoEncoder. Defaut: True"
+                    )
+    ap.add_argument("--weight-decay",
+                    type=float,
+                    default=1e-5,
+                    help="Weight decay"
+                    )
+
+    args = ap.parse_args()
+    train(lr              = args.lr,
+          epochs          = args.epochs,
+          batch_size      = args.batch_size,
+          resume_training = args.resume_training,
+          use_residual    = args.use_residual,
+          weight_decay    = args.weight_decay
+          )
