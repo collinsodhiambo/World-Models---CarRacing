@@ -4,13 +4,18 @@ from torch.nn import functional as F
 
 class RNN(nn.Module):
     def __init__(self,
-                 dropout: float = 0.0):
+                 dropout    : float = 0.0,
+                 z_dim      : int   = 32,
+                 action_dim : int   = 4,
+                 action_proj_dim: int = 32,
+                 hidden_size: int   = 256):
         super().__init__()
-        self.action_proj = nn.Linear(in_features=4,
-                                     out_features=32)
+        self.hidden_size = hidden_size
+        self.action_proj = nn.Linear(in_features=action_dim,
+                                     out_features=action_proj_dim)
 
-        self.lstm = nn.LSTM(input_size=64,
-                            hidden_size = 256,
+        self.lstm = nn.LSTM(input_size=z_dim + action_proj_dim,
+                            hidden_size=hidden_size,
                             num_layers=1,
                             batch_first=True,
                             dropout=dropout)
@@ -27,27 +32,26 @@ class RNN(nn.Module):
         self.lstm.bias_ih_l0.data.fill_(0) # biases for the input. Shape is (4*hidden_size)
         self.lstm.bias_hh_l0.data.fill_(0) # biases for the hidden states
 
-        n = self.lstm.bias_ih_l0.size(0)
-        start, end = n // 4, n // 2
-        nn.init.ones_(self.lstm.bias_ih_l0)
-        nn.init.ones_(self.lstm.bias_hh_l0)
+        # Init forget gate biases to 1 to prevent early forgetting
+        nn.init.ones_(self.lstm.bias_ih_l0[hidden_size : 2 * hidden_size])
+        nn.init.ones_(self.lstm.bias_hh_l0[hidden_size : 2 * hidden_size])
 
     def forward(self,
                 latent_image_frames: torch.Tensor,
                 actions: torch.Tensor,
                 prev_hidden: torch.Tensor | None = None):
-        # latent_image_frames.shape = (B, L, 32)
-        # actions.shape             = (B, L, 3)
-        # prev_hidden.shape = (num_layers, B, hidden_size) = (1, B, 256)
-        actions = self.action_proj(actions) # (B, L, 3) => (B, L, 32)
-        x = torch.cat([latent_image_frames, actions], dim=-1) # (B, L, 1024 + 32) => (B, L, 1060)
+        # latent_image_frames.shape = (B, L, z_dim)
+        # actions.shape             = (B, L, action_dim)
+        # prev_hidden               = (num_layers, B, hidden_size)
+        actions = self.action_proj(actions)                              # (B, L, action_proj_dim)
+        x = torch.cat([latent_image_frames, actions], dim=-1)           # (B, L, z_dim + action_proj_dim)
 
         out, hidden = self.lstm(x, prev_hidden)
 
         return out, hidden
 
 
-class MixtureDensityModel(nn.Module):
+class MixtureDensityNetwork(nn.Module):
     def __init__(self,
                  z_dim: int = 32,
                  num_mixtures: int = 5,
@@ -65,45 +69,56 @@ class MixtureDensityModel(nn.Module):
 
         nn.init.normal_(self.fc.weight, std=0.02)
         nn.init.zeros_(self.fc.bias)
-        
 
-    def forward(self,
-                latent_preds: torch.Tensor
-                ):
-        out = self.fc(latent_preds)
+    def parse(self,
+              out: torch.Tensor,
+              tau: float = 1.0
+              ):
+        """Split the MDN linear output into mixture parameters.
 
-        # out.shape = (B, L, z_dim)
+        tau scales the categorical (logits / tau) and the standard deviation
+        (sigma * sqrt(tau)), matching the World Models sampling temperature.
+        Training calls this with tau=1, which is log-softmax and exp(log_sigma).
+        log_sigma is clamped before the exp so a large logit cannot make sigma
+        overflow. The same parse is used for the loss and for sampling.
+        """
+        # out.shape = (B, L, out_features)
         B, L, _   = out.shape
         z_dim     = self.z_dim
         K         = self.num_mixtures
 
-        # Take out the K features and compute their probability
         pi_logits = out[..., :K]
-        log_pi    = F.log_softmax(pi_logits, dim=-1) # log softmax for numerical stability
+        log_pi    = F.log_softmax(pi_logits / tau, dim=-1)
 
-        # mu logits are the following K * z_dim
-        mu_logits = out[..., K : K + K * z_dim]
-        mu        = mu_logits.view(B, L, K, z_dim)
+        mu = out[..., K : K + K * z_dim].view(B, L, K, z_dim)
 
-        # log sigma logits are the following K * z_dim
         log_sigma = out[..., K + K * z_dim : K + K * 2 * z_dim].view(B, L, K, z_dim)
-        sigma     = torch.exp(log_sigma)
+        log_sigma = log_sigma.clamp(min=-10.0, max=2.0)
+        sigma     = torch.exp(log_sigma) * (tau ** 0.5)
 
-        # done logit is the last one
-        done = out[..., -1:] # -1 keeps the dimensions [B, L, 1]
+        # Raw done logit. Train with BCEWithLogitsLoss; sigmoid only when sampling.
+        done = out[..., -1:]
 
         return log_pi, mu, sigma, done
 
-class RNNMDM(nn.Module):
+    def forward(self,
+                latent_preds: torch.Tensor
+                ):
+        return self.parse(self.fc(latent_preds), tau=1.0)
+
+class RNNMDN(nn.Module):
     def __init__(self,
-                 dropout: float = 0.0,
-                 num_mixtures: int = 5):
+                 dropout    : float = 0.0,
+                 num_mixtures: int  = 5,
+                 z_dim      : int   = 32,
+                 hidden_size: int   = 256):
         super().__init__()
-        self.rnn = RNN(dropout=dropout)
-        self.mdm = MixtureDensityModel(lstm_output_size=256,
-                                       num_mixtures=num_mixtures,
-                                       z_dim=32
-                                       )
+        self.rnn = RNN(dropout=dropout,
+                       z_dim=z_dim,
+                       hidden_size=hidden_size)
+        self.mdn = MixtureDensityNetwork(lstm_output_size=hidden_size,
+                                         num_mixtures=num_mixtures,
+                                         z_dim=z_dim)
 
     def forward(self,
                 z: torch.Tensor,
@@ -113,10 +128,9 @@ class RNNMDM(nn.Module):
         # forward the inputs to the RNN model
         rnn_out, hidden = self.rnn(z, actions, prev_hidden)
 
-        # forward the rnn_out to the MDM
-        log_pi, mu, sigma, done = self.mdm(rnn_out)
+        # forward the rnn_out to the MDN
+        log_pi, mu, sigma, done = self.mdn(rnn_out)
 
-        # return the MDM output.
         return log_pi, mu, sigma, done, hidden
 
     def save_weights(self,
@@ -124,10 +138,9 @@ class RNNMDM(nn.Module):
              ) -> None:
         data = {
             "rnn_state_dict": self.rnn.state_dict(),
-            "mdn_state_dict": self.mdm.state_dict()
+            "mdn_state_dict": self.mdn.state_dict()
         }
         torch.save(data, path_name)
-        #print(f"[INFO]: Weights saved at {path_name} successfully.")
 
     def load_weights(self,
                      path_name: str = "rnn_mdn.pt"
@@ -137,16 +150,14 @@ class RNNMDM(nn.Module):
                           weights_only=True
                           )
         self.rnn.load_state_dict(ckpt['rnn_state_dict'])
-        self.mdm.load_state_dict(ckpt['mdn_state_dict'])
-
-        #print(f"[INFO]: Model weights loaded from {path_name} successfully.")
+        self.mdn.load_state_dict(ckpt['mdn_state_dict'])
 
 
 if __name__ == "__main__":
     actions = torch.randn(32, 100, 4)
     z       = torch.randn(32, 100, 32)
 
-    model = RNNMDM()
+    model = RNNMDN()
     log_pi, mu, sigma, done, hidden = model(z, actions)
     print(f"Parameter count: {sum([p.numel() for p in model.parameters()])}")
     print(log_pi.shape, mu.shape, sigma.shape, done.shape, hidden[0].shape)
