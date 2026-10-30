@@ -24,12 +24,13 @@ def save_model(autoencoder: AutoEncoder,
         "optimizer_state_dict": optimizer.state_dict()
     }
 
-    torch.save(data, "model_state_dict.pt")
+    torch.save(data, "autoencoder_weights.pt")
 
 def load_model(model,
                optimizer,
                state_dict_path: str) -> Tuple[AutoEncoder, Adam]:
-    sd = torch.load(state_dict_path)
+    sd = torch.load(state_dict_path, map_location="cpu",
+                    weights_only=True)
     model.encoder.load_state_dict(sd["encoder_state_dict"])
     model.decoder.load_state_dict(sd["decoder_state_dict"])
     optimizer.load_state_dict(sd['optimizer_state_dict'])
