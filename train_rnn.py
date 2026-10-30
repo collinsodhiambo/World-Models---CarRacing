@@ -1,16 +1,21 @@
 import os
 import torch
 import numpy as np
+import matplotlib.pyplot as plt
 from torch import nn
 from tqdm import tqdm
-from rnn import RNNMDM
+from rnn import RNNMDN
 from vae import AutoEncoder
 from typing import Sequence
 from torch.optim import Adam
-from torch.nn import functional as F
 from torch.utils.data import DataLoader, Dataset
 from torchvision.transforms import v2 as Compose
 from torchvision.utils import save_image, make_grid
+
+import torch.distributed as dist
+from torch.distributed import init_process_group, destroy_process_group
+from torch.nn.parallel import DistributedDataParallel as DDP
+from torch.utils.data import DistributedSampler
 
 class RNNDataset(Dataset):
     def __init__(self,
