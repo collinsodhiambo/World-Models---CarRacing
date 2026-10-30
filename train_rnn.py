@@ -109,37 +109,19 @@ def sample_next_latent(model: RNNMDM,
         done  : boolean tensor of shape (B, 1) indicating if the sampled state is terminal or not.
     """
     rnn_out, hiddens = model.rnn(z, acts, h)
-    out = model.mdm.fc(rnn_out)
-    # out.shape = (B, L, z_dim)
-    B, L, _   = out.shape
-    z_dim     = z.size(-1)
-    K         = model.mdm.num_mixtures
+    # Same split as the training loss, including the log-sigma clamp.
+    # Temperature widens pi and sigma; tau=1 matches MixtureDensityNetwork.forward.
+    log_pi, mu, sigma, done = model.mdn.parse(model.mdn.fc(rnn_out), tau=tau)
+    B, L, K, z_dim = mu.shape
+    pi = log_pi.exp()
 
-    # Take out the K features and compute their probability
-    pi_logits = out[..., :K]
-    pi    = F.softmax(pi_logits / tau, dim=-1) # log softmax for numerical stability
-
-    # mu logits are the following K * z_dim
-    mu_logits = out[..., K : K + K * z_dim]
-    mu        = mu_logits.view(B, L, K, z_dim)
-
-    # log sigma logits are the following K * z_dim
-    log_sigma = out[..., K + K * z_dim : K + K * 2 * z_dim].view(B, L, K, z_dim)
-    sigma     = torch.exp(log_sigma) * (tau ** 0.5)
-
-    # done logit is the last one
-    done = out[..., -1:] # -1 keeps the dimensions [B, L, 1]
-
-    # Sample which mixture component k to use for each item in the batch.
-    # Categorical sampling: Shape (B, 1)
-    B, L, K = pi.shape
-    k = torch.multinomial(pi.view(-1, K) if pi.dim() == 3 else pi, num_samples=1).view(B, L, 1)
-
-    # Gather the selected mu and sigma
-    # (B, 1, 32)
-    k_expanded = k.unsqueeze(-1).expand(-1, -1, mu.size(-1))
-    mu_k       = torch.gather(mu.squeeze(), dim=1, index=k_expanded).squeeze(1) # Remove L dim from mu and gather along K
-    sigma_k    = torch.gather(sigma.squeeze(), dim=1,  index=k_expanded).squeeze(1)
+    # One mixture index per (batch, time). Gather along K, which is dim 2.
+    # Squeezing first drops the batch axis whenever B == 1 and then gather
+    # reads across time instead of across mixtures.
+    k = torch.multinomial(pi.reshape(-1, K), num_samples=1).view(B, L, 1, 1)
+    k = k.expand(B, L, 1, z_dim)
+    mu_k    = torch.gather(mu, dim=2, index=k).squeeze(2)
+    sigma_k = torch.gather(sigma, dim=2, index=k).squeeze(2)
 
     # Sample z_{t+1} from N(mu_k, sigma_k**2)
     epsilon    = torch.randn_like(mu_k)
