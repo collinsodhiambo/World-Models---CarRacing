@@ -277,7 +277,7 @@ if __name__ == "__main__":
     enc =  Encoder(use_residual=True)
     dec =  Decoder(use_residual=True)
     aut = AutoEncoder(use_residual=True)
-    #aut.load_weights()
+    aut.load_weights()
 
     print(f"Number of parameters in Encoder: {sum([p.numel() for p in enc.parameters()])}")
     print(f"Number of parameters in Decoder: {sum([p.numel() for p in dec.parameters()])}")
@@ -296,8 +296,8 @@ if __name__ == "__main__":
     print(y[0].shape, y[1].shape, z.shape)
     print(x_hat.shape, mu.shape, sigma.shape)
 
-    fig, axes = plt.subplots(nrows=2,
-                             ncols=2,
+    fig, axes = plt.subplots(nrows=4,
+                             ncols=4,
                              figsize=(20, 20),
                              sharey=True,
                              sharex=True
