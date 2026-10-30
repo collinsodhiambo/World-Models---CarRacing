@@ -257,14 +257,24 @@ def train(lr              : float=3e-4,
 
             if is_ddp:
                 loss_to_log = total_loss.detach()
+                recon_loss_log = recon_loss.detach()
+                kl_loss_log = kl_loss.detach()
                 dist.all_reduce(loss_to_log, op=dist.ReduceOp.AVG)
+                dist.all_reduce(recon_loss_log, op=dist.ReduceOp.AVG)
+                dist.all_reduce(kl_loss_log, op=dist.ReduceOp.AVG)
             else:
-                loss_to_log = total_loss
+                loss_to_log = total_loss.detach()
+                recon_loss_log=recon_loss.detach()
+                kl_loss_log = kl_loss.detach()
 
+            rec_loss.append(recon_loss_log.cpu())
+            kl_losses.append(kl_loss_log.cpu())
+            t_losses.append(loss_to_log.cpu())
             if master_process:
                 if i % 20 == 0:
                     log_vae_visualizations(raw_model,
                                        val_batch,
+                                           epoch,
                                        i,
                                        save_dir="samples",
                                        device=device)
@@ -276,9 +286,22 @@ def train(lr              : float=3e-4,
                 print(f"Total Loss: {loss_to_log:.4f} KL Loss: {kl_loss:.4f} Reconstruction Loss: {recon_loss:.4f} Mu mean: {mu.mean().item():.4f} Std mean: {torch.exp(0.5 * sigma.mean()).item():.4f}",
                       flush=True, sep="")
                 i += 1
+                break
+        break
+
 
     if is_ddp:
         destroy_process_group()
+
+    from matplotlib import pyplot as plt
+    t_losses = torch.tensor(t_losses).tolist()
+    kl_losses= torch.tensor(kl_losses).tolist()
+    rec_loss = torch.tensor(rec_loss).tolist()
+    plt.plot(range(len(t_losses)), t_losses, label="Total losses")
+    plt.plot(range(len(kl_losses)), kl_losses, label="kl_losses")
+    plt.plot(range(len(rec_loss)), rec_loss, label="Reconstruction loss")
+    plt.legend()
+    plt.savefig("losses")
 
 
 if __name__ == "__main__":
