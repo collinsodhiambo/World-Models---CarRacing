@@ -323,20 +323,22 @@ if __name__ == "__main__":
                     help="Mini-batch size. Defaut: 64"
                     )
     ap.add_argument("--resume-training",
-                    type=bool,
-                    default=False,
+                    action="store_true",
                     help="Whether to resume training from previous checkpoint. Defaut: False"
                     )
     ap.add_argument("--use-residual",
-                    type=bool,
-                    default=True,
-                    help="Whether to use residual connections in the AutoEncoder. Defaut: True"
+                    action="store_true",
+                    help="Whether to use residual connections in the AutoEncoder. Defaut: False"
                     )
     ap.add_argument("--weight-decay",
                     type=float,
                     default=1e-5,
                     help="Weight decay"
                     )
+    ap.add_argument("--data-path",
+                    type=str,
+                    default="data.npz",
+                    help="The file path to the training data")
 
     args = ap.parse_args()
     train(lr              = args.lr,
@@ -344,6 +346,7 @@ if __name__ == "__main__":
           batch_size      = args.batch_size,
           resume_training = args.resume_training,
           use_residual    = args.use_residual,
-          weight_decay    = args.weight_decay
+          weight_decay    = args.weight_decay,
+          data_path       = args.data_path
           )
     #torchrun --standalone --nproc_per_node=8 train_vae.py
