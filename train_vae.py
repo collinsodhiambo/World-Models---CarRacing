@@ -154,7 +154,8 @@ def train(lr              : float=3e-4,
           batch_size      : int  = 64,
           resume_training : bool = False,
           use_residual    : bool = True,
-          weight_decay    : float=1e-5
+          weight_decay    : float=1e-5,
+          data_path       : str  = "data.npz"
           ):
     device = "cpu"
     BATCH_SIZE = batch_size
@@ -194,14 +195,23 @@ def train(lr              : float=3e-4,
         model = DDP(model, device_ids=[ddp_local_rank])
 
     model = torch.compile(model)
-    raw_model = model.module if is_ddp else model
+    def get_raw_model(model):                                                                                                       
+        # 1. Unwrap torch.compile if present                                                                                        
+        if hasattr(model, "_orig_mod"):                                                                                             
+            model = model._orig_mod                                                                                                 
+        # 2. Unwrap DDP if present                                                                                                  
+        if hasattr(model, "module"):                                                                                                
+            model = model.module                                                                                                    
+        return model                                                                                                                
+
+    raw_model = get_raw_model(model)
     optimizer = Adam(lr=lr,
                      params=model.parameters(),
                      weight_decay=weight_decay
                      )
 
     dataset = CarRacingDataset(device=device,
-                      data_path="data.npz"
+                      data_path=data_path
                                )
     sampler = DistributedSampler(dataset=dataset,
                                  num_replicas=ddp_world_size,rank=ddp_rank,
@@ -221,12 +231,15 @@ def train(lr              : float=3e-4,
 # grab a fixed batch of data for validation before training starts
     val_batch = next(iter(data_loader))
     if resume_training:
-        model, optimizer = load_model(model,
+        model, optimizer = load_model(raw_model,
                                            optimizer,
                                            "model_state_dict.pt"
                                        )
 
     kl_weight = 1.0
+    rec_loss = []
+    kl_losses= []
+    t_losses = []
     for epoch in range(EPOCHS):
         if is_ddp and sampler is not None:
             sampler.set_epoch(epoch)
