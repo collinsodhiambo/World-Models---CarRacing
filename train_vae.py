@@ -53,7 +53,7 @@ def log_vae_visualizations(model: AutoEncoder,
 
     # Ground Truth vs Reconstruction
     # Take up to the first 8 images from the batch
-    x = val_batch.to(device)
+    x = val_batch.to(device)[:64]
     B, C, H, W = x.shape
     x_hat, mu, _ = model(x)
 
