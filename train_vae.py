@@ -40,6 +40,7 @@ def load_model(model,
 @torch.no_grad()
 def log_vae_visualizations(model: AutoEncoder,
                            val_batch: torch.Tensor,
+                           epoch: int,
                            epoch_step: int,
                            save_dir: str = "samples",
                            device: str | torch.device = "cpu"
@@ -71,7 +72,7 @@ def log_vae_visualizations(model: AutoEncoder,
                            padding=2)
     save_image(recon_grid,
                os.path.join(save_dir,
-                            f"step_{epoch_step:03d}_reconstruction.png"),
+    f"epoch_{epoch}_step_{epoch_step:03d}_reconstruction.png"),
                )
 
     # Random Generative Sampling from Prior N(0, 1)
@@ -84,7 +85,7 @@ def log_vae_visualizations(model: AutoEncoder,
                          )
     save_image(gen_grid,
                os.path.join(save_dir,
-                            f"step_{epoch_step:03d}_generated.png")
+                            f"epoch_{epoch}_step_{epoch_step:03d}_generated.png")
                )
     model.train()
 
