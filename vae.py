@@ -132,7 +132,7 @@ class Encoder(nn.Module):
         x     = self.conv3(x)
         x     = self.conv4(x)
 
-        x = x.view(x.size(0), -1) # (B, C, H, W) => (B, 4096)
+        x = x.contiguous().view(x.size(0), -1) # (B, C, H, W) => (B, 4096)
         mu    = self.mu(x)
         logvar = self.logvar(x)
 
@@ -231,16 +231,25 @@ class AutoEncoder(nn.Module):
     def reparameterize(self,
                        mu: torch.Tensor,
                        logvar: torch.Tensor):
-        std = torch.exp(0.5 * logvar)
+        std   = torch.exp(0.5 * logvar)
         noise = torch.randn_like(std)
-        z = mu + std * noise
+        z     = mu + std * noise
         return z
+
+    def encode(self, x):
+        mu, logvar = self.encoder(x)
+        logvar     = logvar.clamp(min=-10.0, max=2.0)
+        z          = self.reparameterize(mu, logvar)
+        return z
+
+    def decode(self, z):
+        return self.decoder(z)
 
     def forward(self, x):
         mu, logvar = self.encoder(x)
         logvar     = logvar.clamp(min=-10.0, max=2.0)
-        z         = self.reparameterize(mu, logvar)
-        x_hat     = self.decoder(z)
+        z          = self.reparameterize(mu, logvar)
+        x_hat      = self.decoder(z)
         return x_hat, mu, logvar
 
     def load_weights(self,
@@ -278,6 +287,7 @@ if __name__ == "__main__":
     dec =  Decoder(use_residual=True)
     aut = AutoEncoder(use_residual=True)
     aut.load_weights()
+    print(aut.encoder.logvar.weight.max())
 
     print(f"Number of parameters in Encoder: {sum([p.numel() for p in enc.parameters()])}")
     print(f"Number of parameters in Decoder: {sum([p.numel() for p in dec.parameters()])}")
@@ -294,7 +304,7 @@ if __name__ == "__main__":
 
     x_hat, mu, sigma = aut(x)
     print(y[0].shape, y[1].shape, z.shape)
-    print(x_hat.shape, mu.shape, sigma.shape)
+    print(x_hat.shape, mu.mean(), torch.exp(sigma.mean()))
 
     fig, axes = plt.subplots(nrows=4,
                              ncols=4,
