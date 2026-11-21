@@ -47,23 +47,25 @@ class RNN(nn.Module):
         actions = self.action_proj(actions)                              # (B, L, action_proj_dim)
         x = torch.cat([latent_image_frames, actions], dim=-1)           # (B, L, z_dim + action_proj_dim)
 
-        out, hidden = self.lstm(x, prev_hidden)
+        out, hidden = self.lstm(self.ln(x), prev_hidden)
 
         return out, hidden
 
 
 class MixtureDensityNetwork(nn.Module):
     def __init__(self,
-                 z_dim: int = 32,
-                 num_mixtures: int = 5,
+                 z_dim:            int = 32,
+                 num_mixtures:     int = 5,
+                 num_reward_bins:  int = 50,
                  lstm_output_size: int = 256
                  ):
         super().__init__()
-        self.z_dim =  z_dim
-        self.num_mixtures = num_mixtures
+        self.z_dim           =  z_dim
+        self.num_mixtures    = num_mixtures
+        self.num_reward_bins = num_reward_bins
 
-        # Outputs: K logits for pi + K * z_dim for mu + K * z_dim for logsigma + 1 done logit
-        out_features = num_mixtures + (2 * num_mixtures * z_dim) + 1
+        # Outputs: K logits for pi + K * z_dim for mu + K * z_dim for logsigma + 1 done logit + reward logit
+        out_features = num_mixtures + (2 * num_mixtures * z_dim) + 1 + num_reward_bins
 
         self.fc = nn.Linear(lstm_output_size,
                             out_features)
@@ -97,10 +99,13 @@ class MixtureDensityNetwork(nn.Module):
         log_sigma = log_sigma.clamp(min=-10.0, max=2.0)
         sigma     = torch.exp(log_sigma) * (tau ** 0.5)
 
+        # reward prediction head
+        reward    = out[..., K + K * 2 * z_dim : K + K * 2 * z_dim + self.num_reward_bins]
+
         # Raw done logit. Train with BCEWithLogitsLoss; sigmoid only when sampling.
         done = out[..., -1:]
 
-        return log_pi, mu, sigma, done
+        return log_pi, mu, sigma, done, reward
 
     def forward(self,
                 latent_preds: torch.Tensor
@@ -111,14 +116,21 @@ class RNNMDN(nn.Module):
     def __init__(self,
                  dropout    : float = 0.0,
                  num_mixtures: int  = 5,
+                 num_reward_bins: int = 50,
                  z_dim      : int   = 32,
-                 hidden_size: int   = 256):
+                 action_dim : int   = 4,
+                 action_proj_dim: int = 32,
+                 hidden_size: int   = 256,
+                 **kwargs):
         super().__init__()
         self.rnn = RNN(dropout=dropout,
                        z_dim=z_dim,
+                       action_dim=action_dim,
+                       action_proj_dim=action_proj_dim,
                        hidden_size=hidden_size)
         self.mdn = MixtureDensityNetwork(lstm_output_size=hidden_size,
                                          num_mixtures=num_mixtures,
+                                         num_reward_bins = num_reward_bins,
                                          z_dim=z_dim)
 
     def forward(self,
@@ -130,9 +142,9 @@ class RNNMDN(nn.Module):
         rnn_out, hidden = self.rnn(z, actions, prev_hidden)
 
         # forward the rnn_out to the MDN
-        log_pi, mu, sigma, done = self.mdn(rnn_out)
+        log_pi, mu, sigma, done, reward = self.mdn(rnn_out)
 
-        return log_pi, mu, sigma, done, hidden
+        return log_pi, mu, sigma, done, reward, hidden
 
     def save_weights(self,
              path_name: str = "rnn_mdn.pt"
