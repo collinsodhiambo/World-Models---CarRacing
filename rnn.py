@@ -20,6 +20,7 @@ class RNN(nn.Module):
                             batch_first=True,
                             dropout=dropout)
 
+        self.ln  = nn.LayerNorm(z_dim + action_proj_dim)
         nn.init.normal_(self.action_proj.weight, std=0.02)
         nn.init.zeros_(self.action_proj.bias)
 
