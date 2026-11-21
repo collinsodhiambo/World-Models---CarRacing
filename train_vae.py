@@ -92,8 +92,7 @@ def log_vae_visualizations(model: AutoEncoder,
 
 class CarRacingDataset(Dataset):
     def __init__(self,
-                 data_path      : str,
-                 device         : str = "cpu"
+                 data_path
                  ):
 
         assert os.path.exists(data_path), f"Provided image path {data_path} does not exists!"
@@ -108,7 +107,6 @@ class CarRacingDataset(Dataset):
                                              Compose.Resize((64, 64))
                                              ])
 
-        self.device = device
 
     def __len__(self):
         return len(self.image_frames)
@@ -118,8 +116,6 @@ class CarRacingDataset(Dataset):
         obs = obs.permute(2, 0, 1)
         #action = self.actions[idx]
 
-        # MOve the obs to the GPU first then transform. This should half the moving time from CPU to GPU
-        obs = obs.to(device=self.device)
         #action = action.to(device=self.device, dtype=torch.float32)
         obs = self.transforms(obs)
 
@@ -210,7 +206,7 @@ def train(lr              : float=3e-4,
                      weight_decay=weight_decay
                      )
 
-    dataset = CarRacingDataset(device=device,
+    dataset = CarRacingDataset(
                       data_path=data_path
                                )
     sampler = DistributedSampler(dataset=dataset,
@@ -231,9 +227,11 @@ def train(lr              : float=3e-4,
 # grab a fixed batch of data for validation before training starts
     val_batch = next(iter(data_loader))
     if resume_training:
+        if master_process:
+            print("[INFO]: Resuming training from previous checkpoint.")
         model, optimizer = load_model(raw_model,
                                            optimizer,
-                                           "model_state_dict.pt"
+                                           "autoencoder_weights.pt"
                                        )
 
     kl_weight = 1.0
@@ -245,8 +243,7 @@ def train(lr              : float=3e-4,
             sampler.set_epoch(epoch)
 
         for x in tqdm(data_loader):
-            #if i > 100:
-            #    kl_weight = min(1e-3, i / 500 * 1e-3)
+            x = x.to(device)
             optimizer.zero_grad()
             x_hat, mu, sigma = model(x)
             total_loss, recon_loss, kl_loss = compute_vae_loss_fn(x=x,                                             x_recon=x_hat,                                    mu=mu,                                           logvar=sigma,                                    kl_weight=kl_weight                              )
@@ -286,8 +283,6 @@ def train(lr              : float=3e-4,
                 print(f"Total Loss: {loss_to_log:.4f} KL Loss: {kl_loss:.4f} Reconstruction Loss: {recon_loss:.4f} Mu mean: {mu.mean().item():.4f} Std mean: {torch.exp(0.5 * sigma.mean()).item():.4f}",
                       flush=True, sep="")
                 i += 1
-                break
-        break
 
 
     if is_ddp:
