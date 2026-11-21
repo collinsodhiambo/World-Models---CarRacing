@@ -2,14 +2,14 @@ import os
 import torch
 import numpy as np
 import matplotlib.pyplot as plt
-from torch import nn
+from typing import Tuple
 from tqdm import tqdm
 from rnn import RNNMDN
 from vae import AutoEncoder
-from typing import Sequence
+from torch import nn
+from torch.nn import functional as F
 from torch.optim import Adam
 from torch.utils.data import DataLoader, Dataset
-from torchvision.transforms import v2 as Compose
 from torchvision.utils import save_image, make_grid
 
 import torch.distributed as dist
@@ -17,298 +17,625 @@ from torch.distributed import init_process_group, destroy_process_group
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.utils.data import DistributedSampler
 
+# Define the grid parameters
+NUM_BINS   =  50
+MIN_REWARD = -1.0
+MAX_REWARD =  1.0
+
+
+def to_two_hot(rewards,
+               bin_centers,
+               bin_width
+               ):
+    """
+    Transforms continuous rewards to a two-hot categorical distribution.
+    rewards: Tensor of shape (Batch, Seq) or (Batch, Seq, 1)
+    """
+    # Ensure matching dimensions
+    rewards   = rewards.clamp(bin_centers[0], bin_centers[-1])
+
+    # Calculate the lower bin index
+    lower_idx = torch.floor((rewards - bin_centers[0]) / bin_width).long()
+    lower_idx = torch.clamp(lower_idx, 0, len(bin_centers) - 2)
+    upper_idx = lower_idx + 1
+
+    # Calculate interpolation weights (distances to centers)
+    lower_center = bin_centers[lower_idx]
+    upper_weight = (rewards - lower_center) / bin_width
+    lower_weight = 1.0 - upper_weight
+
+    # Create target distribution tensor
+    two_hot = torch.zeros((*rewards.shape, len(bin_centers)),
+                          device=rewards.device)
+
+    # Scatter the weights into the bin channels
+    two_hot.scatter_(-1,
+                     lower_idx.unsqueeze(-1),
+                     lower_weight.unsqueeze(-1)
+                     )
+    two_hot.scatter_(-1,
+                     upper_idx.unsqueeze(-1),
+                     upper_weight.unsqueeze(-1)
+                     )
+    return two_hot # Shape: (batch, seq, num_bins)
+
+def masked_two_hot_loss(logits,
+                        targets_continuous,
+                        mask,
+                        bin_centers,
+                        bin_width
+                        ):
+    """
+    logits: Model output predictions of shape (B, S, num_bins)
+    targets_continuous: Raw rewards of tensor shape (B, S)
+    mask: Mask indicating valid episodes states. Shape (B, S)
+    """
+    # Transform continuous targets to soft two-hot targets
+    targets_two_hot = to_two_hot(targets_continuous,
+                                 bin_centers,
+                                 bin_width)
+
+    # Compute cross-entropy for soft targets: -sum(target * log_softmax(pred))
+    log_probs       = F.log_softmax(logits, dim=-1)
+    raw_loss        = -(targets_two_hot * log_probs).sum(dim=-1) # Sum along the num_bins dimension. => (B, S)
+
+    weight_mask = torch.ones_like(targets_continuous)
+    # Give steps where the true reward is positive a 5x to 10x higher loss multiplier
+    weight_mask[targets_continuous > 0.0] = 5.0 
+    
+    # Apply both sequence padding mask and class imbalance weight mask
+    masked_loss = raw_loss * mask * weight_mask
+
+    #import code; code.interact(local=locals())
+    # Average across valid timesteps only
+    return masked_loss.sum() / mask.float().sum().clamp(min=1.0)
+
+def to_continuous(logits, bin_centers):
+    """
+    Converts model logits back into a real-valued scalar reward distribution.
+    """
+    probs = F.softmax(logits, dim=-1)
+
+    # Expected value: Sum of (probability * bin_center_value)
+    continuous_reward = torch.sum(probs * bin_centers, dim=-1)
+    return continuous_reward
+
 class RNNDataset(Dataset):
     def __init__(self,
                  data_path : str = "mdn_data.npz",
-                 device    : str = "cpu",
                  test_count: int = 4,
                  train     : bool = True
                  ) -> None:
         super().__init__()
-        assert os.path.exists(data_path), f"Provided data path does not exists! {data_path}"
+        assert os.path.exists(data_path), f"Provided data path does not exist! {data_path}"
         assert os.path.isfile(data_path), f"{data_path} is not a file!"
 
         data = np.load(data_path)
-        
-        # The last test_count batches whill be used for validation
+
         if train:
-            self.image_frames = torch.from_numpy(data['obs'][:-test_count]) # shape is (1250ish, 80, 96, 96, 3)
-            self.image_frames = self.image_frames.permute(0, 1, 4, 2, 3)
-            self.actions      = torch.from_numpy(data['actions'][:-test_count])
-            self.not_dones    = torch.from_numpy(data['not_dones'][:-test_count])
-            self.rewards      = torch.from_numpy(data['rewards'][:-test_count])
+            latents   = data['lats'][:-test_count] if test_count > 0 else data['lats']
+            acts_data = data['actions'][:-test_count] if test_count > 0 else data['actions']
+            nt_data = data['not_dones'][:-test_count] if test_count > 0 else data['not_dones']
+            rew_data = data['rewards'][:-test_count] if test_count > 0 else data['rewards']
         else:
-            self.image_frames = torch.from_numpy(data['obs'][-test_count:]) # shape is (1250ish, 80, 96, 96, 3)
-            self.image_frames = self.image_frames.permute(0, 1, 4, 2, 3)
-            self.actions      = torch.from_numpy(data['actions'][-test_count:])
-            self.not_dones    = torch.from_numpy(data['not_dones'][-test_count:])
-            self.rewards      = torch.from_numpy(data['rewards'][-test_count:])
+            latents   = data['lats'][-test_count:] if test_count > 0 else data['lats']
+            acts_data = data['actions'][-test_count:] if test_count > 0 else data['actions']
+            nt_data = data['not_dones'][-test_count:] if test_count > 0 else data['not_dones']
+            rew_data = data['rewards'][-test_count:] if test_count > 0 else data['rewards']
 
+        self.latents = torch.from_numpy(latents)
+        self.actions      = torch.from_numpy(acts_data).float()
+        self.not_dones    = torch.from_numpy(nt_data).float()
+        self.rewards      = torch.from_numpy(rew_data).float()
 
-        assert len(self.actions) == len(self.image_frames), f"Actions and image frames have different lengths! {len(self.actions)} vs {len(self.image_frames)}"
-        assert len(self.actions) == len(self.not_dones), "Actions and not_dones tensors have different lengths"
+        assert len(self.actions) == len(self.latents), "Actions and image frames have different lengths!"
+        assert len(self.actions) == len(self.not_dones), "Actions and not_dones have different lengths!"
 
-        self.transforms = Compose.Compose([
-            Compose.ToDtype(torch.float32),
-            Compose.Lambda(lambda x: x / 255.0),
-            Compose.Resize((64, 64))
-        ])
-
-        self.device = device
 
     def __len__(self) -> int:
         return len(self.actions)
 
-    def __getitem__(self, idx) -> Sequence[torch.Tensor]:
-        obs       = self.image_frames[idx][:, :, :84] # (80, 3, 96, 96)
-        actions   = self.actions[idx]    # (80, 4)
-        not_dones = self.not_dones[idx]    # (80, 1)
-        rewards   = self.rewards[idx]      # (80, 1)
+    def __getitem__(self, idx: int) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        # Crop off bottom dashboard (:84 in height) then resize to (64, 64)
+        lat       = self.latents[idx]   # (L, 32)
+        actions   = self.actions[idx]   # (L, 4)
+        not_dones = self.not_dones[idx] # (L, 1)
+        rewards   = self.rewards[idx]   # (L, 1)
+        #rewards[rewards == -0.1] = -1.0
+        rewards[rewards == -100] = -1.0
+        rewards[rewards >=  0.0] /= 10
+        #rewards   = rewards / 10
 
-        obs       = obs.to(self.device)
-        obs       = self.transforms(obs)    # (80, 3, 64, 64)
+        return lat, actions, not_dones, rewards
 
-        return obs, actions.to(self.device), not_dones.to(self.device), rewards.to(self.device)
-        
+
 def mdn_loss_function(log_pi : torch.Tensor,
                       mu     : torch.Tensor,
                       sigma  : torch.Tensor,
                       z_next : torch.Tensor,
                       mask   : torch.Tensor
-                      ) ->     torch.Tensor:
-    # L_mdn = -log(Sum_K (exp(log pi_k + log N(next_latent; mu_k, sigma_k))))
-    # mu and sigma shape: (B, L, K, 32) where L = 79, K = 5
-    #z_next: (B, L, 32) expand to (B, L, 1, 32) to broadcast with (B, L, K, 32) from mu and sigma
+                      ) -> torch.Tensor:
+    """
+    Computes negative log-likelihood of z_next under the Gaussian mixture model.
+    log_pi: (B, L, K)
+    mu    : (B, L, K, z_dim)
+    sigma : (B, L, K, z_dim)
+    z_next: (B, L, z_dim)
+    mask  : (B, L, 1) or (B, L)
+    """
+    z_diff = z_next.unsqueeze(2) - mu  # (B, L, K, z_dim)
     log_normal = -0.5 * (
-        torch.sum(((z_next.unsqueeze(2) - mu) / sigma) ** 2, dim=-1) + 2.0 * torch.sum(torch.log(sigma), dim=-1) + mu.size(-1) * 1.837877 # log(2*pi)
-        ) # shape: (B, L, K), summed along last dimension
+        torch.sum((z_diff / sigma) ** 2, dim=-1)
+        + 2.0 * torch.sum(torch.log(sigma), dim=-1)
+        + mu.size(-1) * 1.837877  # log(2*pi)
+    )  # (B, L, K)
 
-    # Combine with the mixture weights using logsumexp: log(sum(pi * N))
-    log_prob = torch.logsumexp(log_pi + log_normal, dim=-1) # shape: (B, L)
-
-    # Not all L might contain useful data. Use mask to zero them out
-    mask          = mask.squeeze(-1)
-    log_prob      = mask * log_prob # torch.BoolTensor(B, L) * (B, L) = (B, L)
-    correct_count = mask.sum()
-    loss          =  log_prob.sum() / correct_count # shape: (B)
-
-    return -loss
+    log_prob = torch.logsumexp(log_pi + log_normal, dim=-1)  # (B, L)
+    mask = mask.squeeze(-1).float()                          # (B, L)
+    valid_count = mask.sum().clamp(min=1.0)
+    loss = -(mask * log_prob).sum() / valid_count
+    return loss
 
 
 @torch.no_grad()
-def sample_next_latent(model: RNNMDM,
+def sample_next_latent(model: RNNMDN,
                        z    : torch.Tensor,
                        acts : torch.Tensor,
-                       h    : torch.Tensor | None,
+                       h    : torch.Tensor | None = None,
                        tau  : float = 1.0
-                       ) -> Sequence[torch.Tensor]:
+                       ) -> Tuple[torch.Tensor, torch.Tensor]:
     """
+    Samples next latent vectors and predicts done flags.
     Args:
-        model: Recurrent Mixture Density Model. Pretrained
-        z    : Latent state from the encoder
-        acts : Environment actions taken in state rep by z
-        h    : LSTM hidden state at step t, current time.
-        tau  : temperature float (e.g. 1.0 = standard, 1.15 World Models default)
+        model: RNNMDN instance (unwrapped, not DDP).
+        z    : (B, L, z_dim)
+        acts : (B, L, action_dim)
+        h    : Initial LSTM state (optional)
+        tau  : Sampling temperature
     Returns:
-        z_next: sampled latent of shape (B, 32)
-        done  : boolean tensor of shape (B, 1) indicating if the sampled state is terminal or not.
+        z_next: (B, L, z_dim)
+        done  : (B, L, 1) boolean tensor
     """
-    rnn_out, hiddens = model.rnn(z, acts, h)
-    # Same split as the training loss, including the log-sigma clamp.
-    # Temperature widens pi and sigma; tau=1 matches MixtureDensityNetwork.forward.
-    log_pi, mu, sigma, done = model.mdn.parse(model.mdn.fc(rnn_out), tau=tau)
-    B, L, K, z_dim = mu.shape
-    pi = log_pi.exp()
+    rnn_out, _ = model.rnn(z, acts, h)
+    out = model.mdn.fc(rnn_out)
+    B, L, _ = out.shape
+    K = model.mdn.num_mixtures
+    z_dim = model.mdn.z_dim
 
-    # One mixture index per (batch, time). Gather along K, which is dim 2.
-    # Squeezing first drops the batch axis whenever B == 1 and then gather
-    # reads across time instead of across mixtures.
+    # 1. Mixture weights pi (scaled by temperature)
+    pi_logits = out[..., :K]
+    pi = F.softmax(pi_logits / max(tau, 1e-4), dim=-1)
+    # Ensure numerical safety for torch.multinomial (no NaNs, no 0-sum rows)
+    pi = torch.nan_to_num(pi, nan=1.0 / K)
+    pi = pi.clamp(min=1e-6)
+    pi = pi / pi.sum(dim=-1, keepdim=True)
+
+    # 2. Gaussian parameters
+    mu = out[..., K : K + K * z_dim].view(B, L, K, z_dim)
+    log_sigma = out[..., K + K * z_dim : K + 2 * K * z_dim].view(B, L, K, z_dim)
+    log_sigma = log_sigma.clamp(min=-10.0, max=2.0)
+    sigma = torch.exp(log_sigma) * (tau ** 0.5)
+
+    # 3. Done prediction
+    done_logit = out[..., -1:]
+    done = torch.sigmoid(done_logit) > 0.5
+
+    # 4. Sample mixture component k for each (b, l)
     k = torch.multinomial(pi.reshape(-1, K), num_samples=1).view(B, L, 1, 1)
     k = k.expand(B, L, 1, z_dim)
+
+    # 5. Gather mu and sigma for the sampled mixture
     mu_k    = torch.gather(mu, dim=2, index=k).squeeze(2)
     sigma_k = torch.gather(sigma, dim=2, index=k).squeeze(2)
 
-    # Sample z_{t+1} from N(mu_k, sigma_k**2)
-    epsilon    = torch.randn_like(mu_k)
-    z_next     = mu_k + epsilon * sigma_k
-
-    # Predict done
-    done        = torch.sigmoid(done) > 0.5
+    # 6. Sample z_{t+1} from N(mu_k, sigma_k^2)
+    eps = torch.randn_like(mu_k)
+    z_next = mu_k + eps * sigma_k
 
     return z_next, done
 
 
-def train(lr        : float = 2e-4,
-          batch_size: int = 64,
-          epochs    : int = 10,
-          dropout   : float=0.0,
-          n_mixtures: int = 5,
-          data_path : str = "mdn_data.npz",
-          auto_ckpt : str = "model_state_dict.pt"
+def get_raw_model(model: nn.Module) -> nn.Module:
+    """Unwrap torch.compile and DDP wrappers if present."""
+    if hasattr(model, "_orig_mod"):
+        model = model._orig_mod
+    if hasattr(model, "module"):
+        model = model.module
+    return model
+
+
+def train(lr              : float = 3e-4,
+          batch_size      : int   = 64,
+          epochs          : int   = 10,
+          dropout         : float = 0.0,
+          n_mixtures      : int   = 5,
+          z_dim           : int   = 32,
+          action_dim      : int   = 4,
+          action_proj_dim : int   = 32,
+          hidden_size     : int   = 256,
+          weight_decay    : float = 1e-5,
+          grad_clip       : float = 1.0,
+          tau             : float = 1.15,
+          data_path       : str   = "mdn_data.npz",
+          auto_ckpt       : str   = "autoencoder_weights.pt",
+          use_residual    : bool  = True,
+          rnn_ckpt        : str   = "rnn_mdn.pt",
+          samples_dir     : str   = "samples/rnn",
+          num_workers     : int   = 2,
+          resume_training : bool  = False
           ):
 
     device = "cpu"
+    is_ddp = int(os.environ.get("RANK", -1)) != -1
+    if is_ddp:
+        assert torch.cuda.is_available(), "DDP is only supported in CUDA mode, but CUDA is unavailable."
+        init_process_group(backend="nccl")
+        ddp_rank       = int(os.environ["RANK"])
+        ddp_local_rank = int(os.environ["LOCAL_RANK"])
+        ddp_world_size = int(os.environ["WORLD_SIZE"])
+        device         = f"cuda:{ddp_local_rank}"
+        torch.cuda.set_device(device)
+        master_process = (ddp_rank == 0)
+        if master_process:
+            print(f"[INFO] DDP run: rank={ddp_rank}, local_rank={ddp_local_rank}, world_size={ddp_world_size}")
+    else:
+        ddp_rank       = 0
+        ddp_local_rank = 0
+        ddp_world_size = 1
+        master_process = True
+        if torch.cuda.is_available():
+            device = "cuda"
+
+    device_type = "cuda" if device.startswith("cuda") else "cpu"
+
+    torch.manual_seed(42 + ddp_rank)
     if torch.cuda.is_available():
-        device = "cuda"
-    model = RNNMDM(dropout=dropout,
-                   num_mixtures=n_mixtures)
-    aut   = AutoEncoder()
+        torch.cuda.manual_seed(42 + ddp_rank)
+
+    # 1. Initialize AutoEncoder (frozen feature extractor)
+    aut = AutoEncoder(use_residual=use_residual).to(device)
     aut.load_weights(auto_ckpt)
+    aut.eval()
+    for p in aut.parameters():
+        p.requires_grad = False
 
-    dataset = RNNDataset(data_path=data_path,
-                      device=device
-                      )
+    # 2. Initialize RNN-MDN Model
+    import inspect
+    rnn_kwargs = {
+        "dropout": dropout,
+        "num_mixtures": n_mixtures,
+        "num_reward_bins": NUM_BINS,
+        "z_dim": z_dim,
+        "hidden_size": hidden_size
+    }
+    sig = inspect.signature(RNNMDN.__init__)
+    has_kwargs = any(p.kind == p.VAR_KEYWORD for p in sig.parameters.values())
+    if "action_dim" in sig.parameters or has_kwargs:
+        rnn_kwargs["action_dim"] = action_dim
+    if "action_proj_dim" in sig.parameters or has_kwargs:
+        rnn_kwargs["action_proj_dim"] = action_proj_dim
 
-    data_loader = DataLoader(dataset=dataset,
-                             shuffle=True,
-                             batch_size=batch_size,
-                             num_workers=os.cpu_count(),
-                             pin_memory=True
-                             )
-    test_dataset = RNNDataset(
-        data_path=data_path,
-        device=device,
-        train=False
+    model = RNNMDN(**rnn_kwargs).to(device)
+
+    if resume_training and os.path.exists(rnn_ckpt):
+        if master_process:
+            print(f"[INFO] Resuming training from {rnn_ckpt}")
+        model.load_weights(rnn_ckpt)
+
+    if is_ddp:
+        model = DDP(model, device_ids=[ddp_local_rank])
+
+    raw_model = get_raw_model(model)
+
+    # 3. Optimizer & Criterion
+    optimizer = Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
+    criterion = nn.BCEWithLogitsLoss(reduction="none")
+
+    # 4. Datasets and DataLoaders
+    dataset = RNNDataset(data_path=data_path, test_count=4, train=True)
+    sampler = DistributedSampler(
+        dataset=dataset,
+        num_replicas=ddp_world_size,
+        rank=ddp_rank,
+        shuffle=True
+    ) if is_ddp else None
+
+    data_loader = DataLoader(
+        dataset=dataset,
+        batch_size=batch_size,
+        shuffle=(sampler is None),
+        sampler=sampler,
+        num_workers=num_workers,
+        pin_memory=(device_type == "cuda")
     )
 
+    test_dataset = RNNDataset(data_path=data_path, test_count=4, train=False)
+    val_batch = test_dataset[0] if len(test_dataset) > 0 else None
 
-    optimizer = Adam(lr=lr,
-                 params=model.parameters(),
-                 weight_decay=1e-5
-                 )
-    criterion = nn.BCEWithLogitsLoss(reduction='none') # for training done logits
-
-    val_batch = test_dataset[0]
+    # Create the bin center vector: shape (num_bins,)
+    BIN_CENTERS= torch.linspace(MIN_REWARD, MAX_REWARD, NUM_BINS, device=device)
+    BIN_WIDTH  = BIN_CENTERS[1] - BIN_CENTERS[0]
 
     BEST_LOSS = float("inf")
-    sigma_mean = []
-    mu_mean    = []
-    mdn_loss   = []
-    done_loss  = []
+    t_losses = []
+    m_losses = []
+    d_losses = []
+    r_losses = []
+    if master_process:
+        print(f"[INFO] Starting training for {epochs} epochs on device: {device}...")
 
     for epoch in range(epochs):
+        if is_ddp and sampler is not None:
+            sampler.set_epoch(epoch)
+
+        epoch_total_loss = 0.0
         epoch_mdn_loss   = 0.0
         epoch_done_loss  = 0.0
-        mu_epoch_mean    = 0.0
-        sigma_epoch_mean = 0.0
-        total_epoch_loss = 0.0
+        epoch_reward_loss= 0.0
+        epoch_mu_mean    = 0.0
+        epoch_sigma_mean = 0.0
+        num_batches      = 0
 
-        total_loss, loss = 0.0, 0.0
-        d_loss           = 0.0
-        mu_mean_, sigma_mean_, mdn_loss_ = 0.0, 0.0, 0.0
+        pbar = tqdm(
+            data_loader,
+            desc=f"Epoch {epoch:02d}/{epochs:02d}",
+            disable=not master_process,
+            unit="batch"
+        )
 
-        with tqdm(total=len(data_loader),
-                  desc=f"Training: Total loss: {loss:.4f} MDM loss: {mdn_loss_:.4f} Mu: {mu_mean_:.4f} Sigma: {sigma_mean_:.4f} Done BCE: {d_loss:.4f}",
-                  unit="step") as pbar:
-            for (x, acts, nt, _) in data_loader:
-                # first, pass x through the encoder to get latent rep
-                with torch.no_grad():
-                    B, L, C, H, W = x.shape
-                    mu, logvar = aut.encoder(x.view(-1, C, H, W))
-                    z = aut.reparameterize(mu, logvar)
-                    z = z.view(B, L, -1) # (B, L, 32)
+        for (z, acts, nt, rew) in pbar:
+            # Transfer batch to GPU (CPU tensors from DataLoader)
+            z    = z.to(device, non_blocking=True)
+            acts = acts.to(device, non_blocking=True)
+            nt   = nt.to(device, non_blocking=True)
+            rew  = rew.to(device, non_blocking=True)
 
-                # x shape: (B, L, 3, 64, 64), L = 80
-                # z shape: (B, L, 32)
+            z_input    = z[:, :-1]
+            acts_input = acts[:, :-1]
+            z_target   = z[:, 1:]
+            valid_mask = nt[:, 1:]
 
-                # generate x and y from z for training. y is z_next
-                x = z[:, :-1] # Shape: (B, L - 1, 32), left-shifted
-                y = z[:, 1:] # Shape: (B, L - 1, 32), right-shifted
-                valid_mask     = nt[:, :-1]
+            optimizer.zero_grad()
+            log_pi, pred_mu, pred_sigma, pred_done, pred_rew, _ = model(z_input, acts_input, prev_hidden=None)
 
-                optimizer.zero_grad()
-                # pass z through the rnn_mdn model
-                log_pi, mu, sigma, done, _ = model(x, acts[:, :-1], prev_hidden=None)
+            mdn_loss = mdn_loss_function(log_pi, pred_mu, pred_sigma, z_target, valid_mask)
 
-                mdn_loss_ = mdn_loss_function(log_pi,
-                                             mu,
-                                             sigma,
-                                             y, # z_next
-                                              nt
-                                             )
+            done_target = (1.0 - nt[:, 1:]).float()
+            d_loss_raw  = criterion(pred_done.squeeze(), done_target)
+            c           = valid_mask.sum().clamp(min=1.0)
+            d_loss      = (valid_mask * d_loss_raw).sum() / c
 
-                done_target = 1.0 - nt[:, 1:]
-                d_loss      = criterion(done, torch.abs(nt.float() - 1.0)) # shape: (B, L)
-                d_loss      = (valid_mask * d_loss).sum() # shape: (B)
-                count       = valid_mask.sum() # shape: (B)
-                d_loss      = d_loss / count.clamp(min=1.0)
-
-                #print(mdn_loss_, d_loss)
-                loss = mdn_loss_ + d_loss
-                loss.backward()
-                optimizer.step()
-                pbar.update(1)
-
-                loss = loss.item()
-                mu_mean_   = mu.mean().item()
-                sigma_mean_= sigma.mean().item()
-
-                mdn_loss.append(mdn_loss_.item())
-                mu_mean.append(mu_mean_)
-                sigma_mean.append(sigma_mean_)
-                done_loss.append(d_loss)
-
-                epoch_done_loss += d_loss
-                mu_epoch_mean   += mu_mean_
-                sigma_epoch_mean+= sigma_mean_
-                total_epoch_loss+= loss
-                epoch_mdn_loss  += mdn_loss_.item()
-
-                print(f"Training: Total loss: {loss:.4f} MDM loss: {mdn_loss_:.4f} Mu: {mu_mean_:.4f} Sigma: {sigma_mean_:.4f} Done BCE: {d_loss:.4f}")
-                if loss < BEST_LOSS:
-                    print(f"New best loss: {BEST_LOSS} -> {loss}")
-                    BEST_LOSS = loss
-                    model.save_weights()
-
-        print(f"{epoch}: Total loss: {total_loss:.4f} Mu mean: {mu_epoch_mean:.4f} Sigma mean: {sigma_epoch_mean:.4f} Done BCE loss: {epoch_done_loss:.4f}")
-
-        # After every epoch, see how good the model is at predicting the next state
-        with torch.no_grad():
-            #model.load_weights()
-            model.rnn.eval() # shut down dropout if enabled
-
-            obs, actions, not_dones, rewards = val_batch # (L, 3, 64, 64) for images
-            obs     = obs.unsqueeze(0)
-            actions = actions.unsqueeze(0)
-
-            B, L, C, H, W = obs.shape
-            mu, logvar    = aut.encoder(obs.contiguous().view(-1, C, H, W))
-            z             = aut.reparameterize(mu, logvar)
-            z             = z.view(B, L, -1)
-
-            log_pi, mu, sigma, done, _ = model(z, actions)
-
-            z_next, done = sample_next_latent(model,
-                                              z,
-                                              actions,
-                                              h=None,
-                                              tau=1.15
+            r_loss      = masked_two_hot_loss(pred_rew,
+                                              rew[:, 1:],
+                                              valid_mask,
+                                              BIN_CENTERS,
+                                              BIN_WIDTH
                                               )
 
-            # upsample reproduced z_next
-            obs_next = aut.decoder(z_next.unsqueeze(0))
-            obs_next = obs_next.view(B, L, C, H, W).squeeze()
+            total_loss = mdn_loss + d_loss + r_loss
+            total_loss.backward()
+            if grad_clip > 0:
+                norm=nn.utils.clip_grad_norm_(model.parameters(), max_norm=grad_clip)
 
-            # plotting. obs_next shape: (B = 1, L=80, 3, 64, 64)
-            os.makedirs("samples", exist_ok=True)
+            optimizer.step()
 
-            comparison = torch.empty((64, 3, 64, 64),
-                                     dtype=obs_next.dtype,
-                                     device=device
-                                     )
-            comparison[0::2] = obs.squeeze()[:32]
-            comparison[1::2] = obs_next[:32]
+            # Cross-rank synchronization for logging
+            if is_ddp:
+                total_loss_log = total_loss.detach()
+                mdn_loss_log   = mdn_loss.detach()
+                d_loss_log     = d_loss.detach()
+                r_loss_log     = r_loss.detach()
+                dist.all_reduce(total_loss_log, op=dist.ReduceOp.AVG)
+                dist.all_reduce(mdn_loss_log, op=dist.ReduceOp.AVG)
+                dist.all_reduce(d_loss_log, op=dist.ReduceOp.AVG)
+                dist.all_reduce(r_loss_log, op=dist.ReduceOp.AVG)
+            else:
+                total_loss_log = total_loss.detach()
+                mdn_loss_log   = mdn_loss.detach()
+                d_loss_log     = d_loss.detach()
+                r_loss_log     = r_loss.detach()
 
-            grid = make_grid(comparison,
-                             nrow=8,
-                             padding=2)
-            save_image(grid,
-                       os.path.join("samples", f"epoch_{epoch}_prediction.png")
-                       )
+            loss_val  = total_loss_log.item()
+            mdn_val   = mdn_loss_log.item()
+            d_val     = d_loss_log.item()
+            r_val     = r_loss_log.item()
+            mu_val    = pred_mu.mean().item()
+            sigma_val = pred_sigma.mean().item()
 
-        
-        model.rnn.train()
+            epoch_total_loss += loss_val
+            epoch_mdn_loss   += mdn_val
+            epoch_done_loss  += d_val
+            epoch_reward_loss+= r_val
+            epoch_mu_mean    += mu_val
+            epoch_sigma_mean += sigma_val
+            num_batches      += 1
+
+            if master_process:
+                t_losses.append(loss_val)
+                m_losses.append(mdn_val)
+                d_losses.append(d_val)
+                r_losses.append(r_val)
+
+                pbar.set_postfix({
+                    "tot"   : f"{loss_val:.2f}",
+                    "mdn"   : f"{mdn_val:.2f}",
+                    "done"  : f"{d_val:.3f}",
+                    "reward": f"{r_val:.3f}",
+                    "mu"    : f"{mu_val:.2f}",
+                    "σ"     : f"{sigma_val:.2f}"
+                })
+
+        if master_process and num_batches > 0:
+            avg_tot   = epoch_total_loss / num_batches
+            avg_mdn   = epoch_mdn_loss / num_batches
+            avg_don   = epoch_done_loss / num_batches
+            avg_rew   = epoch_reward_loss / num_batches
+            avg_mu    = epoch_mu_mean / num_batches
+            avg_sigma = epoch_sigma_mean / num_batches
+
+            if avg_tot < BEST_LOSS:
+                print(f"\n[INFO] Epoch {epoch:02d}: New best epoch average loss: {BEST_LOSS:.4f} -> {avg_tot:.4f}. Saving checkpoint to {rnn_ckpt}")
+                BEST_LOSS = avg_tot
+                raw_model.save_weights(rnn_ckpt)
+
+            print(f"[Epoch {epoch:02d} Summary] Average Total: {avg_tot:.4f} | MDN: {avg_mdn:.4f} | Done: {avg_don:.4f} | Reward: {avg_rew:.4f} | Mean μ: {avg_mu:.4f} | Mean σ: {avg_sigma:.4f} | Best: {BEST_LOSS:.4f}")
+
+            # Validation prediction & reconstruction visualization
+            if val_batch is not None:
+                raw_model.eval()
+                with torch.no_grad():
+                    lats, actions, not_dones, rewards = val_batch
+                    lats     = lats.unsqueeze(0).to(device)       # (1, L, 32)
+                    actions = actions.unsqueeze(0).to(device)   # (1, L, 4)
+
+                    z_next, _ = sample_next_latent(
+                        raw_model,
+                        lats[:, :-1],
+                        actions[:, :-1],
+                        h=None,
+                        tau=tau
+                    )
+
+                    # Reconstruct predicted next frames via VAE decoder
+                    obs_next = aut.decoder(z_next.reshape(-1, z_dim)).squeeze()  # (L-1, 3, 64, 64)
+                    L, C, H, W = obs_next.shape
+                    obs      = aut.decoder(lats)
+                    # Compare ground truth next frames vs MDN predicted next frames
+                    n_pairs = min(32, L - 1)
+                    comparison = torch.empty((n_pairs * 2, C, H, W), dtype=obs_next.dtype, device=device)
+                    comparison[0::2] = obs[1 : 1 + n_pairs]
+                    comparison[1::2] = obs_next[:n_pairs]
+
+                    os.makedirs(samples_dir, exist_ok=True)
+                    grid = make_grid(comparison, nrow=8, padding=2)
+                    pred_path = os.path.join(samples_dir, f"epoch_{epoch:03d}_prediction.png")
+                    save_image(grid, pred_path)
+
+                raw_model.train()
+
+    if is_ddp:
+        destroy_process_group()
+
+    # Save training curves plot at the end of training
+    if master_process and len(t_losses) > 0:
+        os.makedirs(samples_dir, exist_ok=True)
+        plt.figure(figsize=(10, 6))
+        plt.plot(t_losses, label="Total Loss", alpha=0.8)
+        plt.plot(m_losses, label="MDN NLL Loss", alpha=0.8)
+        plt.plot(d_losses, label="Done BCE Loss", alpha=0.8)
+        plt.xlabel("Step")
+        plt.ylabel("Loss")
+        plt.title("MDN-RNN Training Loss Curves")
+        plt.legend()
+        plt.grid(True)
+        plot_path = os.path.join(samples_dir, "loss_curves.png")
+        plt.savefig(plot_path, dpi=150)
+        plt.close()
+        print(f"[INFO] Training complete. Loss curve saved to {plot_path}")
 
 
 if __name__ == "__main__":
-    train(batch_size=16)
+    import argparse
+    ap = argparse.ArgumentParser(description="Train World Models MDN-RNN")
+    ap.add_argument("--batch-size",
+                    type=int,
+                    default=64,
+                    help="Mini-batch size. Default: 64")
+    ap.add_argument("--epochs",
+                    type=int,
+                    default=10,
+                    help="Number of epochs to train. Default: 10")
+    ap.add_argument("--lr",
+                    type=float,
+                    default=3e-4,
+                    help="Learning rate. Default: 3e-4")
+    ap.add_argument("--data-path",
+                    type=str,
+                    default="mdn_data.npz",
+                    help="Path to training data npz file")
+    ap.add_argument("--auto-ckpt",
+                    type=str,
+                    default="autoencoder_weights.pt",
+                    help="Path to trained AutoEncoder checkpoint")
+    ap.add_argument("--use-residual",
+                    action="store_true",
+                    default=True,
+                    help="Use residual connections in AutoEncoder (default: True)")
+    ap.add_argument("--no-residual",
+                    dest="use_residual",
+                    action="store_false",
+                    help="Disable residual connections in AutoEncoder")
+    ap.add_argument("--hidden-size",
+                    type=int,
+                    default=256,
+                    help="LSTM hidden state dimension. Default: 256")
+    ap.add_argument("--n-mixtures",
+                    type=int,
+                    default=5,
+                    help="Number of Gaussian mixtures. Default: 5")
+    ap.add_argument("--dropout",
+                    type=float,
+                    default=0.0,
+                    help="LSTM dropout probability. Default: 0.0")
+    ap.add_argument("--z-dim",
+                    type=int,
+                    default=32,
+                    help="Latent vector dimension. Default: 32")
+    ap.add_argument("--action-dim",
+                    type=int,
+                    default=4,
+                    help="Action vector dimension. Default: 4")
+    ap.add_argument("--action-proj-dim",
+                    type=int,
+                    default=32,
+                    help="Action linear projection dimension. Default: 32")
+    ap.add_argument("--weight-decay",
+                    type=float,
+                    default=1e-5,
+                    help="Adam weight decay. Default: 1e-5")
+    ap.add_argument("--grad-clip",
+                    type=float,
+                    default=1.0,
+                    help="Max gradient norm for clipping. Default: 1.0")
+    ap.add_argument("--tau",
+                    type=float,
+                    default=1.15,
+                    help="Sampling temperature for validation rollouts. Default: 1.15")
+    ap.add_argument("--num-workers",
+                    type=int,
+                    default=2,
+                    help="Number of DataLoader workers. Default: 2")
+    ap.add_argument("--samples-dir",
+                    type=str,
+                    default="samples/rnn",
+                    help="Directory to save image samples and loss plots. Default: samples/rnn")
+    ap.add_argument("--rnn-ckpt",
+                    type=str,
+                    default="rnn_mdn.pt",
+                    help="Path/filename to save best model checkpoint. Default: rnn_mdn.pt")
+    ap.add_argument("--resume-training",
+                    action="store_true",
+                    default=False,
+                    help="Resume training from previous checkpoint if available")
+
+    args = ap.parse_args()
+    train(lr              = args.lr,
+          batch_size      = args.batch_size,
+          epochs          = args.epochs,
+          dropout         = args.dropout,
+          n_mixtures      = args.n_mixtures,
+          z_dim           = args.z_dim,
+          action_dim      = args.action_dim,
+          action_proj_dim = args.action_proj_dim,
+          hidden_size     = args.hidden_size,
+          weight_decay    = args.weight_decay,
+          grad_clip       = args.grad_clip,
+          tau             = args.tau,
+          data_path       = args.data_path,
+          auto_ckpt       = args.auto_ckpt,
+          use_residual    = args.use_residual,
+          rnn_ckpt        = args.rnn_ckpt,
+          samples_dir     = args.samples_dir,
+          num_workers     = args.num_workers,
+          resume_training = args.resume_training
+          )
