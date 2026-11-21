@@ -32,21 +32,42 @@ action_buffer = np.empty((n_examples, *action_space), dtype=np.float32)
 done_buffer   = np.empty((n_examples, 1), dtype=np.bool_)
 
 
-def sample_action():
+# Module-level recovery state so the direction is held across calls
+_recovery_direction: float = 1.0   # +1 = right, -1 = left
+_recovery_steps_left: int  = 0
+
+
+def sample_action(consecutive_negative_reward: float = 0.0) -> np.ndarray:
     """
-    Biases gas positive, minimizes random braking and smooths steering over time.
+    Biases gas positive, minimizes random braking, adds 4th action dimension.
+
+    Recovery mode (consecutive_negative_reward >= RECOVERY_THRESHOLD):
+      Commits to a hard U-turn in one direction for RECOVERY_BURST steps,
+      then re-randomizes direction. This creates grass→track transitions in
+      the training data that the random walk almost never produces.
     """
-    steering = np.random.uniform(-0.8, 0.8)
+    global _recovery_direction, _recovery_steps_left
 
-    # 70% chance of high throttle, 30% coasting
-    gas      = np.random.uniform(0.3, 1.0) if np.random.rand() > 0.3  else 0.0
+    RECOVERY_THRESHOLD = 80   # steps off-track before recovery kicks in
+    RECOVERY_BURST     = 20   # steps to hold the same turn direction
 
-    # Keep brake off most of the time
-    brake    = np.random.uniform(0.0, 0.4) if np.random.rand() < 0.1 else 0.0
+    if consecutive_negative_reward >= RECOVERY_THRESHOLD:
+        # Pick a new burst direction when the previous one expires
+        if _recovery_steps_left <= 0:
+            _recovery_direction  = np.random.choice([-1.0, 1.0])
+            _recovery_steps_left = RECOVERY_BURST
 
-    return np.array([steering, gas, brake], dtype=np.float32)
+        steering = _recovery_direction * np.random.uniform(0.6, 1.0)  # hard turn
+        gas      = np.random.uniform(0.5, 1.0)                        # keep moving
+        brake    = 0.0
+        _recovery_steps_left -= 1
+    else:
+        steering = np.random.uniform(-0.8, 0.8)
+        gas      = np.random.uniform(0.3, 1.0) if np.random.rand() > 0.3 else 0.0
+        brake    = np.random.uniform(0.0, 0.4) if np.random.rand() < 0.1 else 0.0
 
-
+    return np.array([steering, gas, brake],
+                    dtype=np.float32)
 collected = 0
 with tqdm(total=n_examples, desc="Collecting transitions", unit='step') as pbar:
     while collected < n_examples:
@@ -56,16 +77,16 @@ with tqdm(total=n_examples, desc="Collecting transitions", unit='step') as pbar:
         done = False
         trunc= False
         consecutive_negative_reward = 0
-        for i in range(40):
-            _, _, done, *_ = env.step(env.action_space.sample())
+        #for i in range(40):
+        #    _, _, done, *_ = env.step(env.action_space.sample())
 
         # If we are done from the above loop, we wont go inside the below loop, which is what we want.
 
         while not (done or trunc):
-            if collected >= n_examples or consecutive_negative_reward > 100:
+            if collected >= n_examples or consecutive_negative_reward > 200:
                 break
 
-            action = sample_action()
+            action = sample_action(consecutive_negative_reward)
             obs, reward, done, trunc, info = env.step(action)
 
             # breaking off or being stationery the tracks yields negative reward for each step
