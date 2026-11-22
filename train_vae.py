@@ -224,7 +224,7 @@ def train(lr              : float=3e-4,
     BEST_LOSS = float("inf")
     i = 0
 
-# grab a fixed batch of data for validation before training starts
+    # grab a fixed batch of data for validation before training starts
     val_batch = next(iter(data_loader))
     if resume_training:
         if master_process:
