@@ -265,6 +265,7 @@ def scheduled_rnn_step_loss(
     total_mdn = torch.tensor(0.0, device=device)
     total_done = torch.tensor(0.0, device=device)
     total_rew = torch.tensor(0.0,  device=device)
+
     valid_steps = 0
 
     for t in range(S - 1):
@@ -290,6 +291,7 @@ def scheduled_rnn_step_loss(
         total_mdn = total_mdn + mdn_loss
         total_done = total_done + d_loss
         total_rew = total_rew + r_loss
+
         valid_steps += 1
 
         # Sample next latent from MDN for scheduled sampling
@@ -440,7 +442,9 @@ def train(
     max_grad_norm: float = 1.0,
     lr: float = 3e-4,
     weight_decay: float = 0.0,
-    ss_prob: float = 0.2
+    ss_prob: float = 0.2,
+    beta1: float = 0.9,
+    beta2: float = 0.9
 ):
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
@@ -459,7 +463,11 @@ def train(
     vae.eval()
     rnn.eval()
 
-    optimizer = Adam(params=agent.model.parameters(), lr=lr, weight_decay=weight_decay)
+    optimizer = Adam(params=agent.model.parameters(),
+                     lr=lr,
+                     weight_decay=weight_decay,
+                     betas=(beta1, beta2)
+                    )
     env_fns = [make_envs() for _ in range(n_envs)]
     envs = gym.vector.AsyncVectorEnv(env_fns=env_fns)
     obs, _ = envs.reset()
@@ -670,12 +678,16 @@ if __name__ == "__main__":
                     help="How long to run a single env before updating the model")
     ap.add_argument("--lr", type=float, default=3e-4,
                     help="PPO learning rate")
-    ap.add_argument("--weight-decay", default=0.0, type=float,
+    ap.add_argument("--weight-decay", default=1e-3, type=float,
                     help="PPO model weight decay")
     ap.add_argument("--ss-prob", type=float, default=0.8,
                     help="1 - probability of teacher forcing when training the rnnmdn model on agent trajectories")
+    ap.add_argument("--beta1", type=float, default=0.9, help="Adam beta1")
+    ap.add_argument("--beta2", type=float, default=0.9, help="Adam beta2")
 
     args = ap.parse_args()
     train(n_envs=args.n_envs, episode_len=args.episode_len,
           lr=args.lr, weight_decay=args.weight_decay,
-          ss_prob = args.ss_prob)
+          ss_prob = args.ss_prob,
+          beta1=args.beta1,
+          beta2=args.beta2)
