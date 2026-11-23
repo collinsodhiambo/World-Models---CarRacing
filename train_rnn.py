@@ -171,7 +171,7 @@ def mdn_loss_function(log_pi : torch.Tensor,
     )  # (B, L, K)
 
     log_prob = torch.logsumexp(log_pi + log_normal, dim=-1)  # (B, L)
-    mask = mask.squeeze(-1).float()                          # (B, L)
+    mask = mask.view_as(log_prob).float()                          # (B, L)
     valid_count = mask.sum().clamp(min=1.0)
     loss = -(mask * log_prob).sum() / valid_count
     return loss
@@ -244,6 +244,83 @@ def get_raw_model(model: nn.Module) -> nn.Module:
     return model
 
 
+def scheduled_rnn_step_loss(
+    rnnmdn,
+    z_seq,          # (B, S, 32)
+    acts_seq,       # (B, S, 4)
+    nt_seq,         # (B, S)
+    rew_seq,        # (B, S)
+    h0,
+    c0,
+    bin_centers,
+    bin_width,
+    bce_criterion,
+    ss_prob: float = 0.5,   # probability of feeding predicted z instead of ground-truth z
+    tau: float = 1.0,
+):
+    B, S, z_dim = z_seq.shape
+    hidden = (h0, c0)
+
+    # Start from real latent at t=0
+    curr_z = z_seq[:, 0:1, :]  # (B, 1, 32)
+    device = curr_z.device
+
+    total_mdn = torch.tensor(0.0, device=device)
+    total_done = torch.tensor(0.0, device=device)
+    total_rew = torch.tensor(0.0,  device=device)
+    mu_mean   = torch.tensor(0.0,  device=device)
+    sigma_mean= torch.tensor(0.0,  device=device)
+    valid_steps = 0
+
+    for t in range(S - 1):
+        curr_act = acts_seq[:, t:t+1, :]      # (B, 1, 4)
+        z_target = z_seq[:, t+1:t+2, :]       # (B, 1, 32)
+        valid_mask = nt_seq[:, t+1:t+2]       # (B, 1)
+        rew_target = rew_seq[:, t+1:t+2]      # (B, 1)
+
+        log_pi, pred_mu, pred_sigma, pred_done, pred_rew, next_hidden = rnnmdn(
+            curr_z, curr_act, hidden
+        )
+
+        # Penalize MDN NLL against true next latent z_{t+1}
+        mdn_loss = mdn_loss_function(log_pi, pred_mu, pred_sigma, z_target, valid_mask)
+
+        done_target = (1.0 - valid_mask).float().view(B, 1)
+        d_loss_raw = bce_criterion(pred_done.view(B, 1), done_target)
+        c = valid_mask.sum().clamp(min=1.0)
+        d_loss = (valid_mask.float().view(B, 1) * d_loss_raw).sum() / c
+
+        r_loss = masked_two_hot_loss(pred_rew, rew_target, valid_mask, bin_centers, bin_width)
+
+        total_mdn = total_mdn + mdn_loss
+        total_done = total_done + d_loss
+        total_rew = total_rew + r_loss
+        mu_mean   += pred_mu.detach().mean()
+        sigma_mean+= pred_sigma.detach().mean()
+        valid_steps += 1
+
+        # Sample next latent from MDN for scheduled sampling
+        with torch.no_grad():
+            K = pred_mu.shape[2]
+            pi = F.softmax(log_pi / max(tau, 1e-4), dim=-1).clamp(min=1e-6)
+            pi = pi / pi.sum(dim=-1, keepdim=True)
+            k = torch.multinomial(pi.reshape(-1, K), num_samples=1).view(B, 1, 1, 1)
+            k_exp = k.expand(B, 1, 1, z_dim)
+            mu_k = torch.gather(pred_mu, dim=2, index=k_exp).squeeze(2)
+            sigma_k = torch.gather(pred_sigma, dim=2, index=k_exp).squeeze(2)
+            z_pred_next = mu_k + torch.randn_like(mu_k) * sigma_k
+
+        # Mix ground-truth z_{t+1} and predicted z_{t+1}
+        use_pred = (torch.rand((B, 1, 1), device=z_seq.device) < ss_prob)
+        curr_z = torch.where(use_pred, z_pred_next, z_target)
+
+        # Zero out hidden state where episode ended at t+1
+        keep_mask = valid_mask.view(1, B, 1)
+        hidden = (next_hidden[0] * keep_mask, next_hidden[1] * keep_mask)
+
+    denom = max(1, valid_steps)
+    return total_mdn / denom, total_done / denom, total_rew / denom, mu_mean / denom, sigma_mean/denom
+
 def train(lr              : float = 3e-4,
           batch_size      : int   = 64,
           epochs          : int   = 10,
@@ -262,7 +339,8 @@ def train(lr              : float = 3e-4,
           rnn_ckpt        : str   = "rnn_mdn.pt",
           samples_dir     : str   = "samples/rnn",
           num_workers     : int   = 2,
-          resume_training : bool  = False
+          resume_training : bool  = False,
+          ss_prob         : float = 0.5
           ):
 
     device = "cpu"
@@ -346,7 +424,8 @@ def train(lr              : float = 3e-4,
         shuffle=(sampler is None),
         sampler=sampler,
         num_workers=num_workers,
-        pin_memory=(device_type == "cuda")
+        pin_memory=(device_type == "cuda"),
+        drop_last=True
     )
 
     test_dataset = RNNDataset(data_path=data_path, test_count=4, train=False)
@@ -361,6 +440,10 @@ def train(lr              : float = 3e-4,
     m_losses = []
     d_losses = []
     r_losses = []
+
+    h0 = torch.zeros((1, batch_size, hidden_size),
+                     device=device,
+                     dtype=torch.float32)
     if master_process:
         print(f"[INFO] Starting training for {epochs} epochs on device: {device}...")
 
@@ -396,22 +479,41 @@ def train(lr              : float = 3e-4,
             valid_mask = nt[:, 1:]
 
             optimizer.zero_grad()
-            log_pi, pred_mu, pred_sigma, pred_done, pred_rew, _ = model(z_input, acts_input, prev_hidden=None)
 
-            mdn_loss = mdn_loss_function(log_pi, pred_mu, pred_sigma, z_target, valid_mask)
+            if ss_prob == 0.0:
+                log_pi, pred_mu, pred_sigma, pred_done, pred_rew, _ = model(z_input, acts_input, prev_hidden=None)
 
-            done_target = (1.0 - nt[:, 1:]).float()
-            d_loss_raw  = criterion(pred_done.squeeze(), done_target)
-            c           = valid_mask.sum().clamp(min=1.0)
-            d_loss      = (valid_mask * d_loss_raw).sum() / c
+                mdn_loss = mdn_loss_function(log_pi, pred_mu, pred_sigma, z_target, valid_mask)
 
-            r_loss      = masked_two_hot_loss(pred_rew,
-                                              rew[:, 1:],
-                                              valid_mask,
-                                              BIN_CENTERS,
-                                              BIN_WIDTH
-                                              )
+                done_target = (1.0 - nt[:, 1:]).float()
+                d_loss_raw  = criterion(pred_done.squeeze(), done_target)
+                c           = valid_mask.sum().clamp(min=1.0)
+                d_loss      = (valid_mask * d_loss_raw).sum() / c
 
+                r_loss      = masked_two_hot_loss(pred_rew,
+                                                  rew[:, 1:],
+                                                  valid_mask,
+                                                  BIN_CENTERS,
+                                                  BIN_WIDTH
+                                                  )
+
+                mu_mean = pred_mu.detach().mean()
+                sigma_mean = pred_sigma.detach().mean()
+
+            else:
+                mdn_loss, d_loss, r_loss, mu_mean, sigma_mean = scheduled_rnn_step_loss(
+                    rnnmdn=model,
+                    z_seq=z_input,
+                    acts_seq=acts_input,
+                    nt_seq=nt,
+                    rew_seq=rew[:, 1:],
+                    h0=h0.clone(),
+                    c0=h0.clone(),
+                    bin_centers=BIN_CENTERS,
+                    bin_width=BIN_WIDTH,
+                    bce_criterion=criterion,
+                    ss_prob=ss_prob
+                )
             total_loss = mdn_loss + d_loss + r_loss
             total_loss.backward()
             if grad_clip > 0:
@@ -439,8 +541,8 @@ def train(lr              : float = 3e-4,
             mdn_val   = mdn_loss_log.item()
             d_val     = d_loss_log.item()
             r_val     = r_loss_log.item()
-            mu_val    = pred_mu.mean().item()
-            sigma_val = pred_sigma.mean().item()
+            mu_val    = mu_mean.item()
+            sigma_val = sigma_mean.item()
 
             epoch_total_loss += loss_val
             epoch_mdn_loss   += mdn_val
@@ -601,6 +703,10 @@ if __name__ == "__main__":
                     type=float,
                     default=1.15,
                     help="Sampling temperature for validation rollouts. Default: 1.15")
+    ap.add_argument("--ss-prob",
+                    type=float,
+                    default=0.5,
+                    help="1.0 - prob of applying teacher-forcing when training the RNN")
     ap.add_argument("--num-workers",
                     type=int,
                     default=2,
@@ -637,5 +743,6 @@ if __name__ == "__main__":
           rnn_ckpt        = args.rnn_ckpt,
           samples_dir     = args.samples_dir,
           num_workers     = args.num_workers,
-          resume_training = args.resume_training
+          resume_training = args.resume_training,
+          ss_prob         = args.ss_prob
           )
