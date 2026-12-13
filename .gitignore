@@ -1,0 +1,19 @@
+# Datasets & model checkpoints
+*.npz
+*.pt
+*.db
+
+# Training logs, plots & generated samples
+*.jsonl
+*.log
+*jj*
+losses.png
+training_metrics.png
+samples/
+runs/
+
+# Environment / cache artifacts
+__pycache__/
+*.py[cod]
+_vizdoom/
+_vizdoom.ini
