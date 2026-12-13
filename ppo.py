@@ -628,6 +628,7 @@ def train(
                         old_approx_kls.append(old_approx_kl.item())
                         approx_kls.append(approx_kl.item())
 
+
                     surrogate_objective = ratio * mb_advs
                     clipped_ratio = ratio.clamp(min=1.0 - CLIP_RATIO, max=1.0 + CLIP_RATIO)
                     clipped_surrogate_objective = clipped_ratio * mb_advs
