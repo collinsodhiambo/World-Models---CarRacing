@@ -86,7 +86,6 @@ def masked_two_hot_loss(logits,
     # Apply both sequence padding mask and class imbalance weight mask
     masked_loss = raw_loss * mask * weight_mask
 
-    #import code; code.interact(local=locals())
     # Average across valid timesteps only
     return masked_loss.sum() / mask.float().sum().clamp(min=1.0)
 
@@ -140,7 +139,7 @@ class RNNDataset(Dataset):
         lat       = self.latents[idx]   # (L, 32)
         actions   = self.actions[idx]   # (L, 4)
         not_dones = self.not_dones[idx] # (L, 1)
-        rewards   = self.rewards[idx]   # (L, 1)
+        rewards   = self.rewards[idx].clone()   # (L, 1)
         #rewards[rewards == -0.1] = -1.0
         rewards[rewards == -100] = -1.0
         rewards[rewards >=  0.0] /= 10
@@ -172,6 +171,7 @@ def mdn_loss_function(log_pi : torch.Tensor,
 
     log_prob = torch.logsumexp(log_pi + log_normal, dim=-1)  # (B, L)
     mask = mask.view_as(log_prob).float()                          # (B, L)
+
     valid_count = mask.sum().clamp(min=1.0)
     loss = -(mask * log_prob).sum() / valid_count
     return loss
