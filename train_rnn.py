@@ -181,7 +181,7 @@ def mdn_loss_function(log_pi : torch.Tensor,
 def sample_next_latent(model: RNNMDN,
                        z    : torch.Tensor,
                        acts : torch.Tensor,
-                       h    : Tuple[torch.Tensor] | None = None,
+                       h    : Tuple[torch.Tensor, torch.Tensor] | None = None,
                        tau  : float = 1.0
                        ) -> Tuple[torch.Tensor, torch.Tensor]:
     """
