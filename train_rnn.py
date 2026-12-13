@@ -181,7 +181,7 @@ def mdn_loss_function(log_pi : torch.Tensor,
 def sample_next_latent(model: RNNMDN,
                        z    : torch.Tensor,
                        acts : torch.Tensor,
-                       h    : torch.Tensor | None = None,
+                       h    : Tuple[torch.Tensor] | None = None,
                        tau  : float = 1.0
                        ) -> Tuple[torch.Tensor, torch.Tensor]:
     """
@@ -445,7 +445,7 @@ def train(lr              : float = 3e-4,
                      device=device,
                      dtype=torch.float32)
     if master_process:
-        print(f"[INFO] Starting training for {epochs} epochs on device: {device}...")
+        tqdm.write(f"[INFO] Starting training for {epochs} epochs on device: {device}...")
 
     for epoch in range(epochs):
         if is_ddp and sampler is not None:
@@ -506,7 +506,7 @@ def train(lr              : float = 3e-4,
                     z_seq=z_input,
                     acts_seq=acts_input,
                     nt_seq=nt,
-                    rew_seq=rew[:, 1:],
+                    rew_seq=rew,
                     h0=h0.clone(),
                     c0=h0.clone(),
                     bin_centers=BIN_CENTERS,
