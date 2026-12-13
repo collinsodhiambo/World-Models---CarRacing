@@ -516,6 +516,7 @@ def train(lr              : float = 3e-4,
                 )
             total_loss = mdn_loss + d_loss + r_loss
             total_loss.backward()
+            norm = 0.0
             if grad_clip > 0:
                 norm=nn.utils.clip_grad_norm_(model.parameters(), max_norm=grad_clip)
 
@@ -558,14 +559,7 @@ def train(lr              : float = 3e-4,
                 d_losses.append(d_val)
                 r_losses.append(r_val)
 
-                pbar.set_postfix({
-                    "tot"   : f"{loss_val:.2f}",
-                    "mdn"   : f"{mdn_val:.2f}",
-                    "done"  : f"{d_val:.3f}",
-                    "reward": f"{r_val:.3f}",
-                    "mu"    : f"{mu_val:.2f}",
-                    "σ"     : f"{sigma_val:.2f}"
-                })
+                tqdm.write(f"tot : {loss_val:.2f}\t| mdn : {mdn_val:.2f}\t| done : {d_val:.3f}\t| reward : {r_val:.3f}\t| mu : {mu_val:.2f}\t| σ : {sigma_val:.2f}\t| Norm: {norm:.2f}")
 
         if master_process and num_batches > 0:
             avg_tot   = epoch_total_loss / num_batches
@@ -576,11 +570,11 @@ def train(lr              : float = 3e-4,
             avg_sigma = epoch_sigma_mean / num_batches
 
             if avg_tot < BEST_LOSS:
-                print(f"\n[INFO] Epoch {epoch:02d}: New best epoch average loss: {BEST_LOSS:.4f} -> {avg_tot:.4f}. Saving checkpoint to {rnn_ckpt}")
+                tqdm.write(f"\n[INFO] Epoch {epoch:02d}: New best epoch average loss: {BEST_LOSS:.4f} -> {avg_tot:.4f}. Saving checkpoint to {rnn_ckpt}")
                 BEST_LOSS = avg_tot
-                raw_model.save_weights(rnn_ckpt)
+                #raw_model.save_weights(rnn_ckpt)
 
-            print(f"[Epoch {epoch:02d} Summary] Average Total: {avg_tot:.4f} | MDN: {avg_mdn:.4f} | Done: {avg_don:.4f} | Reward: {avg_rew:.4f} | Mean μ: {avg_mu:.4f} | Mean σ: {avg_sigma:.4f} | Best: {BEST_LOSS:.4f}")
+            tqdm.write(f"[Epoch {epoch:02d} Summary] Average Total: {avg_tot:.4f} | MDN: {avg_mdn:.4f} | Done: {avg_don:.4f} | Reward: {avg_rew:.4f} | Mean μ: {avg_mu:.4f} | Mean σ: {avg_sigma:.4f} | Best: {BEST_LOSS:.4f}")
 
             # Validation prediction & reconstruction visualization
             if val_batch is not None:
