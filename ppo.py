@@ -246,6 +246,8 @@ def calculate_advantage(
     old_values: torch.Tensor,
     dones: torch.Tensor,
     last_value: torch.Tensor,
+    gamma: float = GAMMA,
+    gae_lambda: float = GAE_LAMBDA
 ):
     """Calculates the advantage using the GAE formulation."""
     advs = torch.zeros_like(rewards)
@@ -259,8 +261,8 @@ def calculate_advantage(
             next_values = old_values[:, t + 1]
 
         done_flag = 1.0 - dones[:, t]
-        delta = rewards[:, t] + GAMMA * next_values * done_flag - old_values[:, t]
-        last_gae = delta + GAMMA * GAE_LAMBDA * last_gae * done_flag
+        delta = rewards[:, t] + gamma * next_values * done_flag - old_values[:, t]
+        last_gae = delta + gamma * gae_lambda * last_gae * done_flag
         advs[:, t] = last_gae
 
     returns = advs + old_values
