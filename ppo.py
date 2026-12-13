@@ -344,18 +344,18 @@ def scheduled_rnn_step_loss(
     return total_mdn / denom, total_done / denom, total_rew / denom
 
 def train_rnn(
-    rnnmdn,
-    vae,
-    latents,
-    actions,
-    not_dones,
-    rewards,
-    hiddens,
-    device,
-    ss_prob: float = 0.5,
-    seq_len: int = 80,
-    mini_batch_size: int = 128,
-):
+        rnnmdn,
+        vae,
+        latents,
+        actions,
+        not_dones,
+        rewards,
+        hiddens,
+        device,
+        ss_prob: float = 0.5,
+        seq_len: int = 80,
+        mini_batch_size: int = 128,
+        ):
     rnnmdn.train()
     for p in rnnmdn.parameters():
         p.requires_grad = True
@@ -377,7 +377,14 @@ def train_rnn(
     bin_centers = torch.linspace(MIN_REWARD, MAX_REWARD, NUM_BINS, device=device)
     bin_width = bin_centers[1] - bin_centers[0]
 
-    T = seq_len
+    T  = 64
+    ts = [96, 64, 80, 50]
+    n  = rew_scaled.numel()
+    for t in ts:
+        if n % t == 0:
+            T = t
+            break
+
     rew_chunks = rew_scaled.view(-1, T)
     nt_chunks = not_dones.view(-1, T)
     lat_chunks = latents.view(-1, T, 32)
@@ -456,7 +463,7 @@ def train_rnn(
     rnnmdn.eval()
     for p in rnnmdn.parameters():
         p.requires_grad = False
-    rnnmdn.save_weights()
+    rnnmdn.save_weights("rnn_mdn_finetune.pt")
 
 def train(
     n_iteration: int = int(1e6),
