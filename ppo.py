@@ -15,6 +15,7 @@ from tqdm import tqdm
 from agent import Agent
 from ppo_model import PPO
 from rnn import RNNMDN
+from agent import WeightGradMonitor
 from train_rnn import masked_two_hot_loss, mdn_loss_function
 from vae import AutoEncoder as VAE
 
@@ -462,6 +463,7 @@ def train(
     rnn.to(device=device)
     vae.eval()
     rnn.eval()
+    agent.load_weights("ppo_weights.pt")
 
     optimizer = Adam(params=agent.model.parameters(),
                      lr=lr,
@@ -552,6 +554,8 @@ def train(
                 )
                 random_indices = torch.randperm(batch_size, device=device)
 
+                monitor.reset_epoch()
+
                 approx_kls = []
                 old_approx_kls = []
                 value_losses = []
@@ -562,22 +566,22 @@ def train(
 
                 for start in pbar:
                     end = start + mini_batch_size
-                    mb_indices = random_indices[start:end]
+                    mb_indices  = random_indices[start:end]
 
-                    mb_latents = latents_[mb_indices].to(device=device)
-                    mb_actions = actions_[mb_indices].to(device=device)
+                    mb_latents  = latents_[mb_indices].to(device=device)
+                    mb_actions  = actions_[mb_indices].to(device=device)
                     mb_logprobs = logprobs_[mb_indices].to(device=device)
-                    mb_advs = advantages[mb_indices].to(device=device)
-                    mb_returns = returns[mb_indices].to(device=device)
-                    mb_h0s = h0s_[:, mb_indices].to(device=device)
-                    mb_c0s = c0s_[:, mb_indices].to(device=device)
-                    mb_hiddens = (mb_h0s, mb_c0s)
+                    mb_advs     = advantages[mb_indices].to(device=device)
+                    mb_returns  = returns[mb_indices].to(device=device)
+                    mb_hiddens      = hiddens_[:, mb_indices].to(device=device)
 
+                    monitor.reset_step()
                     current_logprobs, entropy, current_values = agent.get_log_probs_entropy_value(
                         z=mb_latents, actions=mb_actions, hidden=mb_hiddens
                     )
 
                     log_ratio = current_logprobs - mb_logprobs
+                    log_ratio = log_ratio.clamp(min=-20.0, max=20.0)
                     ratio = log_ratio.exp()
 
                     with torch.no_grad():
@@ -599,10 +603,14 @@ def train(
                     total_loss = pg_loss - entropy_coef * entropy_loss + value_coef * value_loss
 
                     optimizer.zero_grad()
+                    monitor.reset_step()
                     total_loss.backward()
+                    stats = monitor.report(top_k=5)
+
                     norm = torch.nn.utils.clip_grad_norm_(
                         agent.model.parameters(), max_norm=max_grad_norm
                     )
+
                     optimizer.step()
 
                     value_losses.append(value_loss.detach().cpu().item())
@@ -625,13 +633,31 @@ def train(
                 epoch_clip = float(np.mean(clip_fracs))
                 epoch_vloss = float(np.mean(value_losses))
                 epoch_pgloss = float(np.mean(pg_losses))
+                layer_stats = monitor.epoch_summary()
 
-                print(
+                # Format compact per-layer summary
+                act_str = " | ".join(
+                    f"{k}:{v:.3f}" for k, v in layer_stats.get("act_rms", {}).items()
+                )
+                w_str = " | ".join(
+                    f"{k}:{v:.3f}"
+                    for k, v in layer_stats.get("weight_rms", {}).items()
+                    if not k.endswith(".bias")
+                )
+                g_str = " | ".join(
+                    f"{k}:{v:.3f}"
+                    for k, v in layer_stats.get("grad_l2", {}).items()
+                    if not k.endswith(".bias")
+                )
+
+                tqdm.write(
                     f"[INFO]: Epoch {epoch} done.\n"
-                    f"Entropy: {epoch_entropy:.4f} | Old approx KL: {epoch_old_kl:.4f} | "
+                    f"  Entropy: {epoch_entropy:.4f} | Old KL: {epoch_old_kl:.4f} | "
                     f"Approx KL: {epoch_kl:.4f} | Norm: {epoch_norm:.4f} | "
-                    f"Fraction clipped: {epoch_clip:.4f} | Value loss: {epoch_vloss:.4f} | "
-                    f"PG loss: {epoch_pgloss:.4f}\n"
+                    f"Clip: {epoch_clip:.4f} | VLoss: {epoch_vloss:.4f} | PGLoss: {epoch_pgloss:.4f}\n"
+                    f"  [Act RMS]    {act_str}\n"
+                    f"  [Weight RMS] {w_str}\n"
+                    f"  [Grad L2]    {g_str}\n"
                 )
 
                 log_metrics({
