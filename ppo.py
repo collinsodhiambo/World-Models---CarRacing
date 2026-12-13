@@ -737,7 +737,7 @@ def train(
             rnn_actions,
             1.0 - dones,
             rewards,
-            (h0s, c0s),
+            (hiddens, hiddens),
             device,
             ss_prob=ss_prob
         )
@@ -752,18 +752,42 @@ if __name__ == "__main__":
                     help="number of parallel gym environments to run")
     ap.add_argument("--episode-len", type=int, default=2048,
                     help="How long to run a single env before updating the model")
-    ap.add_argument("--lr", type=float, default=3e-4,
+    ap.add_argument("--lr", type=float, default=1e-4,
                     help="PPO learning rate")
-    ap.add_argument("--weight-decay", default=1e-3, type=float,
+    ap.add_argument("--weight-decay", default=1e-5, type=float,
                     help="PPO model weight decay")
-    ap.add_argument("--ss-prob", type=float, default=0.8,
+    ap.add_argument("--ss-prob", type=float, default=0.0,
                     help="1 - probability of teacher forcing when training the rnnmdn model on agent trajectories")
-    ap.add_argument("--beta1", type=float, default=0.9, help="Adam beta1")
-    ap.add_argument("--beta2", type=float, default=0.9, help="Adam beta2")
+    ap.add_argument("--beta1",
+                    type=float,
+                    default=0.9,
+                    help="Adam beta1")
+    ap.add_argument("--beta2",
+                    type=float,
+                    default=0.999,
+                    help="Adam beta2")
+    ap.add_argument("--target-kl",
+                    type=float,
+                    default=0.02,
+                    help="PPO update is halted once 1.5 * approx_kl surpasses this value")
+    ap.add_argument("--entropy-coef",
+                    type=float,
+                    default=0.005,
+                    help="coefficient to weight the entropy loss")
+    ap.add_argument("--value-coef",
+                    type=float,
+                    default=0.5,
+                    help="coefficient to weight the value loss")
 
     args = ap.parse_args()
-    train(n_envs=args.n_envs, episode_len=args.episode_len,
-          lr=args.lr, weight_decay=args.weight_decay,
-          ss_prob = args.ss_prob,
-          beta1=args.beta1,
-          beta2=args.beta2)
+    train(n_envs        =   args.n_envs,
+          episode_len   =   args.episode_len,
+          lr            =   args.lr,
+          weight_decay  =   args.weight_decay,
+          ss_prob       =   args.ss_prob,
+          beta1         =   args.beta1,
+          beta2         =   args.beta2,
+          target_kl     =   args.target_kl,
+          entropy_coef  =   args.entropy_coef,
+          value_coef    =   args.value_coef
+          )
