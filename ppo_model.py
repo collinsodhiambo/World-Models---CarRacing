@@ -89,5 +89,5 @@ if __name__ == "__main__":
 
     ppo = PPO()
     print(f"PPO num params: {sum([p.numel() for p in ppo.parameters()])}")
-    mu, logvar, value = ppo(z, h)
+    mu, logvar, value = ppo(z, h[0])
     print(mu.shape, logvar.shape, value.shape)
