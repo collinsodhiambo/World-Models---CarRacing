@@ -178,7 +178,7 @@ def collect_rollout(
         negative_rewards = torch.from_numpy(reward < 0).to(device)
         negative_reward_count += negative_rewards.float()
         negative_reward_count[~negative_rewards] = 0.0
-        negative_reward_count *= 1.0 - done_flag
+        negative_reward_count *= (1.0 - done_flag)
 
         rnn_action = torch.cat(
             [
@@ -215,18 +215,19 @@ def collect_rollout(
                 completed_returns.append(episodic_reward)
 
                 if episodic_reward > BEST_REWARD:
-                    print(f"\nNew best reward: {BEST_REWARD} -> {episodic_reward}")
+                    tqdm.write(f"\nNew best reward: {BEST_REWARD} -> {episodic_reward}")
                     BEST_REWARD = episodic_reward
                     agent.save_weights("ppo_weights_best.pt")
 
                 rewards_avg.append(episodic_reward)
                 mean_reward = float(np.mean(rewards_avg))
-                print(f"Average reward (last 100): {mean_reward:.2f} | Latest: {episodic_reward:.2f}")
+                tqdm.write(f"Average reward (last 100): {mean_reward:.2f} | Latest: {episodic_reward:.2f}")
 
         obs = next_obs
         prev_dones = done_flag
 
-    last_value = agent.act(get_latents(vae, obs, device=device).unsqueeze(1), hidden)[-1]
+    h0 = h0 * (1 - prev_dones).view(1, -1, 1)
+    last_value = agent.act(get_latents(vae, obs, device=device).unsqueeze(1), h0)[-1]
 
     rollout_stats = {
         "log_prob_min": float(log_probs.min().item()),
@@ -513,11 +514,9 @@ def train(
     dones = torch.zeros_like(rewards)
     values = torch.zeros_like(rewards)
     logprobs = torch.zeros_like(rewards)
-    h0s = torch.zeros((1, n_envs, 10 * episode_len, 256), device=device)
-    c0s = torch.zeros((1, n_envs, 10 * episode_len, 256), device=device)
+    hiddens = torch.zeros((1, n_envs, 10 * episode_len, 256), device=device)
 
     for iter_idx in range(n_iteration):
-        # Fix: use rollout_idx instead of shadowing iter_idx
         for rollout_idx in range(10):
             print(f"[INFO]: Starting rollout {rollout_idx + 1}/10 (iter {iter_idx})...")
             s = rollout_idx * episode_len
@@ -537,19 +536,21 @@ def train(
                 values[:, s:e],
                 dones[:, s:e],
                 logprobs[:, s:e],
-                h0s[:, :, s:e],
-                c0s[:, :, s:e],
+                hiddens[:, :, s:e],
                 episode_len=episode_len,
                 n_envs=n_envs,
+                ss_prob=ss_prob,
                 device=device,
             )
 
-            print(
+            tqdm.write(
                 f"[STATS]: log_prob min={rollout_stats['log_prob_min']:.2f}, "
                 f"max={rollout_stats['log_prob_max']:.2f}, mean={rollout_stats['log_prob_mean']:.2f} | "
                 f"avg_reward_100={rollout_stats['avg_reward_100']}"
             )
 
+            values[:, s:e] = return_normalizer.denormalize(values[:, s:e])
+            last_value     = return_normalizer.denormalize(last_value)
             advantages, returns = calculate_advantage(
                 rewards[:, s:e], values[:, s:e], dones[:, s:e], last_value
             )
@@ -564,8 +565,7 @@ def train(
             advantages = advantages.view(-1)
             returns = returns.view(-1)
 
-            h0s_ = h0s[:, :, s:e].contiguous().view(1, N * T, -1)
-            c0s_ = c0s[:, :, s:e].contiguous().view(1, N * T, -1)
+            hiddens_ = hiddens[:, :, s:e].contiguous().view(1, N * T, -1)
 
             batch_size = N * T
             advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-8)
@@ -573,7 +573,7 @@ def train(
             norm_mean = return_normalizer.mean.to(device=device)
             norm_var = return_normalizer.var.to(device=device)
 
-            print("[INFO]: Starting PPO update phase...")
+            tqdm.write("[INFO]: Starting PPO update phase...")
             for epoch in range(1, ppo_epochs + 1):
                 pbar = tqdm(
                     range(0, batch_size, mini_batch_size),
