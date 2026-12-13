@@ -713,7 +713,19 @@ def train(
                     "rollout_mean_reward": rollout_stats["rollout_mean_reward"],
                     "log_prob_min": rollout_stats["log_prob_min"],
                     "log_prob_max": rollout_stats["log_prob_max"],
+                    **layer_stats,
                 })
+                tqdm.write(
+                    f"[INFO]: Epoch {epoch} done.\n"
+                    f"Entropy: {epoch_entropy:.4f} | Old approx KL: {epoch_old_kl:.4f} | "
+                    f"Approx KL: {epoch_kl:.4f} | Norm: {epoch_norm:.4f} | "
+                    f"Fraction clipped: {epoch_clip:.4f} | Value loss: {epoch_vloss:.4f} | "
+                    f"PG loss: {epoch_pgloss:.4f}\n"
+                )
+
+                if epoch_kl > 1.5 * target_kl:
+                    tqdm.write(f"[INFO]: Early stopping PPO update at epoch {epoch} (approx_kl={epoch_kl:.4f} > {1.5 * target_kl:.4f})")
+                    break
 
             agent.save_weights("ppo_weights.pt")
 
