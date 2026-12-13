@@ -699,7 +699,7 @@ if __name__ == "__main__":
                     help="Sampling temperature for validation rollouts. Default: 1.15")
     ap.add_argument("--ss-prob",
                     type=float,
-                    default=0.5,
+                    default=0.0,
                     help="1.0 - prob of applying teacher-forcing when training the RNN")
     ap.add_argument("--num-workers",
                     type=int,
