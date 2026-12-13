@@ -29,7 +29,7 @@ transforms = Compose.Compose([
     Compose.Resize((64, 64)),
 ])
 
-GAMMA = 0.995
+GAMMA = 0.99
 GAE_LAMBDA = 0.95
 CLIP_RATIO = 0.2
 BEST_REWARD = float("-inf")
@@ -133,33 +133,42 @@ def collect_rollout(
     values: torch.Tensor,
     dones: torch.Tensor,
     log_probs: torch.Tensor,
-    h0s: torch.Tensor,
-    c0s: torch.Tensor,
+    hiddens: torch.Tensor,
     episode_len: int = 512,
     n_envs: int = 16,
+    ss_prob: float = 0.5,
     device: str = "cpu",
 ):
     negative_reward_count = torch.zeros(n_envs, device=device)
     prev_dones = torch.zeros(n_envs, device=device)
     completed_returns = []
+    next_z = get_latents(vae, obs, device=device).unsqueeze(1)
 
+    h0 = hidden[0]
     for i in tqdm(range(episode_len)):
         mask = (1.0 - prev_dones).view(1, n_envs, 1)
         h0 = hidden[0] * mask
         h1 = hidden[1] * mask
         hidden = (h0, h1)
 
-        h0s[:, :, i] = h0
-        c0s[:, :, i] = h1
+        hiddens[:, :, i] = h0
 
-        z = get_latents(vae, obs, device=device)
-        z_unsig = z.unsqueeze(1)
-        action, action_unbounded, log_prob, entropy, value = agent.act(z_unsig, hidden)
+        z = get_latents(vae, obs, device=device).unsqueeze(1)
+
+        if ss_prob > 0.0:
+            use_pred = (torch.rand(n_envs, 1, 1, device=device) < ss_prob) & (
+                prev_dones.view(n_envs, 1, 1) == 0.0
+            )
+            z_unsig = torch.where(use_pred, next_z, z)
+        else:
+            z_unsig = z
+
+        action, action_unbounded, log_prob, entropy, value = agent.act(z_unsig, h0)
 
         next_obs, reward, done, trunc, info = env.step(action.cpu().numpy())
         done_flag = torch.from_numpy(np.logical_or(done, trunc)).float().to(device)
 
-        latents[:, i] = z
+        latents[:, i] = z_unsig.squeeze(1)
         rewards[:, i] = torch.from_numpy(reward).to(device)
         actions[:, i] = action_unbounded.detach()
         dones[:, i] = done_flag
@@ -179,8 +188,22 @@ def collect_rollout(
             dim=-1,
         ).unsqueeze(1)
 
-        _, _, _, _, _, hidden = get_next_hidden(rnnmdn, z_unsig, rnn_action, hidden)
+        log_pi, pred_mu, pred_sigma, _, _, hidden = get_next_hidden(
+            rnnmdn, z_unsig, rnn_action, hidden
+        )
         rnn_actions[:, i] = rnn_action.squeeze()
+
+        if ss_prob > 0.0:
+            # Sample next_z from the MDN outputs computed using pre-update hidden
+            B, L, K, z_dim = pred_mu.shape
+            pi = torch.exp(log_pi)
+            pi = torch.nan_to_num(pi, nan=1.0 / K).clamp(min=1e-6)
+            pi = pi / pi.sum(dim=-1, keepdim=True)
+            k = torch.multinomial(pi.reshape(-1, K), num_samples=1).view(B, L, 1, 1)
+            k_exp = k.expand(B, L, 1, z_dim)
+            mu_k = torch.gather(pred_mu, dim=2, index=k_exp).squeeze(2)
+            sigma_k = torch.gather(pred_sigma, dim=2, index=k_exp).squeeze(2)
+            next_z = mu_k + torch.randn_like(mu_k) * sigma_k
 
         done_idxs = torch.nonzero(done_flag).cpu()
         for done_idx in done_idxs:
@@ -255,7 +278,7 @@ def scheduled_rnn_step_loss(
     bce_criterion,
     ss_prob: float = 0.5,   # probability of feeding predicted z instead of ground-truth z
     tau: float = 1.0,
-):
+    ):
     B, S, z_dim = z_seq.shape
     hidden = (h0, c0)
 
@@ -445,14 +468,19 @@ def train(
     weight_decay: float = 0.0,
     ss_prob: float = 0.2,
     beta1: float = 0.9,
-    beta2: float = 0.9
+    beta2: float = 0.999,
+    target_kl: float = 0.02
 ):
+
+    torch.manual_seed(42)
+    torch.cuda.manual_seed(42)
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
     vae = VAE(use_residual=True)
     rnn = RNNMDN()
     actor = PPO(z_dim=32, lstm_hidden_dim=256, action_space=3).to(device=device)
     agent = Agent(actor_critic=actor, device=device)
+    monitor = WeightGradMonitor(agent.model, spike_threshold=10.0, ema_multiplier=6.0, abort_on_spike=False)
 
     return_normalizer = RunningMeanStd()
     return_normalizer.load_stats()
